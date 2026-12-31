@@ -1,0 +1,181 @@
+diff --git a/server/README.md b/server/README.md
+index 56de8b66..5b8c6129 100644
+--- a/server/README.md
++++ b/server/README.md
+@@ -87,7 +87,7 @@ festa) ou 10 min. Push só avisa. O mesmo CI visto de novo em 2 min não repete
+ | `GET /api/permissions/:id/wait` | (hook) long-poll de até 25 s (`?timeout=` em segundos): `{status: 'pending' \| 'decided' \| 'released', ...}` |
+ | `GET /api/permissions/:id` | (página) detalhe do pedido com os argumentos (`PermissionRequestInfo` com `input`) |
+ | `POST /api/permissions/:id/decision` | (página) `PermissionDecision`: `{behavior: 'allow' \| 'deny' \| 'terminal' \| 'answer', message?, interrupt?, suggestion?, answers?}` |
+-| `POST /api/messages` | (página) `{agentId, text}`: manda uma mensagem a um agente principal; `201 OutboxMessage`; só com bind local (ver abaixo) |
++| `POST /api/messages` | (página) `{agentId, text, expectedSessionId?}`: manda uma mensagem a um agente principal; `201 OutboxMessage`; só com bind local (ver abaixo) |
+ | `GET /api/messages/:id` | (página) situação da mensagem (`OutboxMessage`: `queued` \| `sent` \| `delivered` \| `failed`) |
+ | `POST /api/mod/inbox` | (plugin `habblaud-mensagens`) `{session, account?}`: marca a presença da sessão e entrega `{messages: InboxMessage[]}` |
+ | `POST /api/mod/inbox/ack` | (plugin) `{session, results: [{id, ok, error?}]}`: confirma cada mensagem entregue (ou a falha) |
+@@ -283,6 +283,10 @@ Erros de `POST /api/messages`: 400 (corpo inválido, texto vazio ou longo demais
+ agente não recebe: subagente, saiu ou sessão sem o plugin conectado) e 429. O estado sai em `meta.messages` do
+ snapshot e em `messages` no `/api/health`.
+ 
++`expectedSessionId` (opcional) é o `sessionId` que o cliente tinha na tela. Se a conversa do agente já é outra (`/clear`,
++`/resume`), a resposta é 409 com `code: 'session_changed'` e nada entra na fila; os outros 409 não têm `code`. Um cliente
++que depende disso confere antes `messageSessionGuard: true` em `GET /api/access`: servidores antigos ignoram o campo.
++
+ Qualquer processo local consegue chamar essas rotas (como as de permissão): ligar as mensagens é aceitar que um
+ programa da própria máquina possa digitar nas sessões que têm o plugin.
+ 
+diff --git a/server/http/app.ts b/server/http/app.ts
+index 15f56d74..97b3a307 100644
+--- a/server/http/app.ts
++++ b/server/http/app.ts
+@@ -433,6 +433,7 @@ export function createApiHandler(deps: ApiDeps): (req: IncomingMessage, res: Ser
+           local: !remote && isLoopbackHost(req.headers.host),
+           permissions: !!deps.permissions && trusted(req, 'permissions'),
+           messages: !!deps.messages && trusted(req, 'messages'),
++          messageSessionGuard: !!deps.messages && trusted(req, 'messages'),
+           terminal: !!terminals && trusted(req, 'terminal'),
+           spawn: !!deps.spawn && trusted(req, 'spawn'),
+           world: !!deps.world && !!deps.terminal && !remote && isLoopbackHost(req.headers.host),
+diff --git a/server/http/remote.test.ts b/server/http/remote.test.ts
+index 297f548d..b4f658d3 100644
+--- a/server/http/remote.test.ts
++++ b/server/http/remote.test.ts
+@@ -722,11 +722,12 @@ describe('GET /api/access (o que a página pode fazer)', () => {
+       local: false,
+       permissions: true,
+       messages: false,
++      messageSessionGuard: false,
+       terminal: false,
+       spawn: false,
+       world: false,
+     });
+-    expect(JSON.parse((await request(h.localBase, '/api/access')).body)).toEqual({ remote: false, local: true, permissions: true, messages: true, terminal: false, spawn: true, world: true });
++    expect(JSON.parse((await request(h.localBase, '/api/access')).body)).toEqual({ remote: false, local: true, permissions: true, messages: true, messageSessionGuard: true, terminal: false, spawn: true, world: true });
+     expect(JSON.parse((await request(h.localBase, '/api/access', { headers: { Host: '192.168.1.5:4747' } })).body)).toMatchObject({
+       local: false,
+       permissions: false,
+diff --git a/server/messages/http.test.ts b/server/messages/http.test.ts
+index fc9687cb..e77ca9cd 100644
+--- a/server/messages/http.test.ts
++++ b/server/messages/http.test.ts
+@@ -191,6 +191,7 @@ describe('rotas', () => {
+     const noPlugin = await post(srv, '/api/messages', { agentId: MAIN, text: 'oi' });
+     expect(noPlugin.status).toBe(409);
+     expect(noPlugin.json).toMatchObject({ error: expect.stringMatching(/habblaud-mensagens/) });
++    expect(noPlugin.json).not.toHaveProperty('code');
+     expect((await request(srv.base, '/api/messages')).status).toBe(405);
+     expect((await request(srv.base, '/api/mod/inbox')).status).toBe(405);
+     expect((await request(srv.base, '/api/messages/x', { method: 'POST', body: {} })).status).toBe(405);
+@@ -279,6 +280,23 @@ describe('rotas', () => {
+     expect((await post(srv, '/api/messages/attachments', { name: 'tela.png', data: 'cG5n' })).status).toBe(403);
+   });
+ 
++  it('expectedSessionId: conversa trocada recusa com code e não gasta o anexo; a atual passa; inválido é 400', async () => {
++    const store = new AttachmentStore();
++    srv = await serveMessages({ attachments: store, registry: { attachments: { store, write: async (_id, files) => files.map((f) => `/anexos/${f.name}`) } } });
++    await post(srv, '/api/mod/inbox', { session: SESSION, account: 'acc' });
++    const up = await post(srv, '/api/messages/attachments', { name: 'tela.png', type: 'image/png', data: Buffer.from('png').toString('base64') });
++    const body = { agentId: MAIN, text: 'veja', attachments: [(up.json as { id: string }).id] };
++
++    srv.office.switchSession(MAIN, 'sess-nova');
++    await post(srv, '/api/mod/inbox', { session: 'sess-nova', account: 'acc' });
++    expect(await post(srv, '/api/messages', { ...body, expectedSessionId: SESSION })).toMatchObject({ status: 409, json: { code: 'session_changed', error: expect.any(String) } });
++    for (const expectedSessionId of ['', null, 42, 'x'.repeat(301)]) {
++      expect((await post(srv, '/api/messages', { ...body, expectedSessionId })).status, String(expectedSessionId).slice(0, 10)).toBe(400);
++    }
++    expect((await post(srv, '/api/mod/inbox', { session: 'sess-nova', account: 'acc' })).json).toMatchObject({ messages: [] });
++    expect((await post(srv, '/api/messages', { ...body, expectedSessionId: 'sess-nova' })).status).toBe(201);
++  });
++
+   it('fluxo: plugin conecta (canMessage) → página manda (201) → plugin busca → confirma → página consulta (delivered) e o feed mostra', async () => {
+     srv = await serveMessages();
+     expect((await snapshot(srv)).agents.find((a) => a.id === MAIN)?.canMessage).toBeUndefined();
+diff --git a/server/messages/http.ts b/server/messages/http.ts
+index 7ee913b3..580e65f3 100644
+--- a/server/messages/http.ts
++++ b/server/messages/http.ts
+@@ -1,7 +1,7 @@
+ // Rotas das mensagens pelo escritório. A trava (recurso ligado + Host local) já foi conferida em http/app.ts; o
+ // guard (http/guard.ts) já exigiu JSON e Origin local nos POST (contra CSRF).
+ //
+-//   POST /api/messages          (página)  {agentId, text, attachments?}: 201 OutboxMessage (queued) | 400 | 404 | 409 | 429
++//   POST /api/messages          (página)  {agentId, text, attachments?, expectedSessionId?}: 201 OutboxMessage (queued) | 400 | 404 | 409 | 429
+ //                                         (`attachments` = ids de POST /api/messages/attachments; com eles o texto
+ //                                         pode vir vazio)
+ //   GET  /api/messages/:id      (página)  situação da mensagem: 200 OutboxMessage | 404
+@@ -81,7 +81,7 @@ export function createMessageRoutes(
+       case 'not-found':
+         return sendJson(res, 404, { error: tr('agente desconhecido: ele já saiu do escritório?') });
+       case 'unavailable':
+-        return sendJson(res, 409, { error: r.reason });
++        return sendJson(res, 409, { error: r.reason, ...(r.code ? { code: r.code } : {}) });
+       case 'too-many':
+         return sendJson(res, 429, { error: tr('já há {0} mensagens esperando a entrega para este agente: espere a sessão buscar', [MAX_OPEN]) });
+     }
+diff --git a/server/messages/registry.ts b/server/messages/registry.ts
+index 9ce42559..5b2789db 100644
+--- a/server/messages/registry.ts
++++ b/server/messages/registry.ts
+@@ -109,7 +109,7 @@ export interface MessageRegistryOptions {
+   demoDeliveryMs?: number;
+ }
+ 
+-export type SendResult = { message: OutboxMessage } | { error: 'not-found' | 'too-many' } | { error: 'unavailable'; reason: string };
++export type SendResult = { message: OutboxMessage } | { error: 'not-found' | 'too-many' } | { error: 'unavailable'; reason: string; code?: 'session_changed' };
+ 
+ /** Mensagem entregue ao auxiliar do Codex no host (POST /api/codex/bridge/poll): ele roda `codex queue` com ela. */
+ export interface CodexBridgeMessage {
+@@ -202,10 +202,10 @@ export function parseCommands(raw: unknown): SessionCommand[] {
+ }
+ 
+ /**
+- * Corpo de POST /api/messages: `{agentId, text, attachments?}`. O texto não é alterado (nem aparado) e só pode vir
+- * vazio com anexos (os ids de POST /api/messages/attachments).
++ * Corpo de POST /api/messages: `{agentId, text, attachments?, expectedSessionId?}`. O texto não é alterado (nem
++ * aparado) e só pode vir vazio com anexos (os ids de POST /api/messages/attachments).
+  */
+-export function parseSend(raw: unknown): { agentId: string; text: string; attachments: string[] } {
++export function parseSend(raw: unknown): { agentId: string; text: string; attachments: string[]; expectedSessionId?: string } {
+   const r = rec(raw);
+   const agentId = shortStr(r?.agentId, ID_MAX);
+   if (!r || !agentId || typeof r.text !== 'string') throw new InvalidRequest('esperado {agentId, text, attachments?}');
+@@ -214,7 +214,10 @@ export function parseSend(raw: unknown): { agentId: string; text: string; attach
+   if (ids.length > ATTACHMENTS_PER_MESSAGE) throw new InvalidRequest(tr('no máximo {0} anexos por mensagem', [ATTACHMENTS_PER_MESSAGE]));
+   if (!r.text.trim() && !ids.length) throw new InvalidRequest(tr('a mensagem está vazia'));
+   if (r.text.length > MAX_TEXT) throw new InvalidRequest(tr('a mensagem passa de 20.000 caracteres'));
+-  return { agentId, text: r.text, attachments: ids as string[] };
++  const expectedSessionId = shortStr(r.expectedSessionId, ID_MAX);
++  // Nunca ignorar um valor inválido: quem manda o campo conta com a conferência.
++  if (r.expectedSessionId !== undefined && !expectedSessionId) throw new InvalidRequest('expectedSessionId inválido');
++  return { agentId, text: r.text, attachments: ids as string[], expectedSessionId };
+ }
+ 
+ /** Resultados de uma confirmação ({results: [{id, ok, error?}]}): os válidos, até ACK_MAX. */
+@@ -311,11 +314,15 @@ export class MessageRegistry {
+    * painel no terminal da sessão) ou com mensagens demais esperando (too-many). Corpo inválido: lança InvalidRequest.
+    */
+   send(raw: unknown): SendResult {
+-    const { agentId, text, attachments } = parseSend(raw);
++    const { agentId, text, attachments, expectedSessionId } = parseSend(raw);
+     const real = this.opts.office.get(agentId);
+     const demo = real ? undefined : this.opts.demoAgent?.(agentId);
+     const agent = real ?? demo;
+     if (!agent) return { error: 'not-found' };
++    // A conversa que o cliente tinha na tela já não é a do agente (/clear, /resume): recusa antes de gastar os anexos.
++    if (expectedSessionId !== undefined && expectedSessionId !== agent.sessionId) {
++      return { error: 'unavailable', reason: ERR_SESSION_CHANGED, code: 'session_changed' };
++    }
+     const reason = unavailableReason(agent, real ? this.canMessage(agentId) : demo!.canMessage === true);
+     if (reason) return { error: 'unavailable', reason };
+     // Comando de painel do Claude Code: abriria um menu no terminal da sessão, longe de quem mandou (o texto fica na
+diff --git a/shared/types.ts b/shared/types.ts
+index 8947aff8..d7335e02 100644
+--- a/shared/types.ts
++++ b/shared/types.ts
+@@ -461,6 +461,8 @@ export interface AccessInfo {
+   local: boolean;
+   permissions: boolean;
+   messages: boolean;
++  /** POST /api/messages confere `expectedSessionId`. Ausente em servidores antigos, que ignoram o campo. */
++  messageSessionGuard?: boolean;
+   terminal: boolean;
+   /** Pode abrir agentes novos no app do Claude (POST /api/spawn). */
+   spawn: boolean;

@@ -12,8 +12,8 @@ android {
         applicationId = "br.com.xlinx.habblaud"
         minSdk = 26
         targetSdk = 36
-        versionCode = 52
-        versionName = "1.18.32"
+        versionCode = 53
+        versionName = "1.18.33"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true }

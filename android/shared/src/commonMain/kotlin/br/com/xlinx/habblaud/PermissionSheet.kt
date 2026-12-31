@@ -24,6 +24,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 import io.ktor.http.encodeURLPathPart
+/** Number.MAX_SAFE_INTEGER: o Habblaud usa como "não expira". */
+private const val NO_EXPIRY = 9_007_199_254_740_991L
+internal fun shownDeadline(expiresAt: Long?): Long? = expiresAt?.takeIf { it < NO_EXPIRY }
 internal fun permissionExpired(deadline: Long, now: Long) = deadline <= now
 internal fun permissionClosed(status: Int) = status == 404 || status == 409
 internal fun permissionInput(request: JsonObject): String = when (val input = request["input"]) {
@@ -218,7 +221,7 @@ internal fun PermissionSheet(
                         Text(permissionInput(request), Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(8.dp)).horizontalScroll(rememberScrollState()).padding(12.dp), fontFamily = FontFamily.Monospace)
                     }
                 }
-                request["expiresAt"]?.jsonPrimitive?.longOrNull?.let { Text(stringResource(Res.string.permission_deadline, platformDeadline(it)), style = MaterialTheme.typography.bodySmall) }
+                shownDeadline(request["expiresAt"]?.jsonPrimitive?.longOrNull)?.let { Text(stringResource(Res.string.permission_deadline, platformDeadline(it)), style = MaterialTheme.typography.bodySmall) }
                 questions.forEach { q ->
                     val index = q["index"]?.jsonPrimitive?.intOrNull ?: return@forEach
                     val multi = q.flag("multiSelect")

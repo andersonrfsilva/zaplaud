@@ -1,7 +1,6 @@
 package br.com.xlinx.habblaud.data
 
 import com.github.javakeyring.Keyring
-import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Base64
@@ -50,7 +49,7 @@ internal actual class SecureSessionStorage actual constructor() {
             listOf("/usr/bin", "/usr/local/bin", "/run/current-system/sw/bin")
                 .asSequence().map { Path.of(it, "secret-tool") }
                 .firstOrNull { Files.isRegularFile(it) && Files.isExecutable(it) }
-                ?.toString() ?: throw IOException("secret-tool não encontrado")
+                ?.toString() ?: throw SecretToolMissingException()
         }
         val keyring by lazy { Keyring.create() }
         var memory: String? = null

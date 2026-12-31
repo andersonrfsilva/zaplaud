@@ -69,6 +69,7 @@
     <string name="rate_limited">Muitas tentativas. Aguarde antes de tentar novamente. Retry-After: %1$s</string>
     <string name="http_error">O servidor retornou HTTP %1$d.</string>
     <string name="network_error">Não foi possível conectar ao servidor.</string>
+    <string name="secret_tool_missing">Para guardar o login com segurança, instale o secret-tool (pacote libsecret-tools ou libsecret) e tente de novo.</string>
     <string name="storage_error">Não foi possível acessar o armazenamento seguro.</string>
     <string name="login">Entrar</string>
     <string name="logout">Sair</string>

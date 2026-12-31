@@ -31,6 +31,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 
+internal fun storageError(e: Exception): StringResource =
+    if (e is SecretToolMissingException) Res.string.secret_tool_missing else Res.string.storage_error
+
 internal fun logoutError(cleaned: Boolean, revoked: Boolean): StringResource? = when {
     !cleaned -> Res.string.storage_error
     !revoked -> Res.string.logout_unconfirmed
@@ -151,7 +154,7 @@ fun ZaplaudApp(store: LocalStateStore = remember { LocalStateStore() }) {
                         }
                     } catch (e: Exception) {
                         if (e is kotlinx.coroutines.CancellationException) throw e
-                        message = strings(Res.string.storage_error)
+                        message = strings(storageError(e))
                     } finally { loaded = true }
                     coroutineScope {
                         servers.forEach { origin ->
@@ -344,7 +347,7 @@ private fun LoginForm(
                         }
                         else -> strings(Res.string.http_error, e.status)
                     }
-                    is IllegalStateException -> strings(Res.string.storage_error)
+                    is IllegalStateException -> strings(storageError(e))
                     else -> strings(Res.string.network_error)
                 }
             } finally {

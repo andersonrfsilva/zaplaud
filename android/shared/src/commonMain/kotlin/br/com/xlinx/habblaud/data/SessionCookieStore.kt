@@ -14,6 +14,9 @@ internal expect class SecureSessionStorage() {
     fun write(value: String)
     fun clear()
 }
+/** Linux sem o programa que grava no serviço de segredos: instalar resolve, então a tela diz isso. */
+internal class SecretToolMissingException : IllegalStateException("secret-tool não encontrado")
+
 private object SessionMemory {
     val lock = SessionLock()
     val generations = mutableMapOf<String, Long>()

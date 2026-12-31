@@ -9,11 +9,12 @@ seus agentes de IA, leia as conversas, responda a perguntas e aprovações e env
 - Aprovações e perguntas respondidas de onde você estiver, com avisos no Android e no desktop.
 - Vários servidores numa lista só, com subagentes e cota semanal.
 
-Projeto independente, sem vínculo oficial com o Habblaud. Ainda não há pacotes para baixar aqui: veja
+Projeto independente, sem vínculo oficial com o Habblaud. Os pacotes de Android e Linux, quando publicados, ficam em
+[Releases](https://github.com/andersonrfsilva/zaplaud/releases). Para compilar, veja
 [Compilar e instalar](#compilar-e-instalar) (Android) e [Desktop](docs/desktop.md).
 
 O Zaplaud é um projeto separado do servidor. Todos os recursos dependem do Habblaud de `andersonrfsilva/habblaud`; com o
-[projeto original](https://github.com/marmottajr/habblaud) ele lê conversas e responde a aprovações
+[projeto original](https://github.com/marmottajr/habblaud) ele lê conversas, responde a aprovações e, com um [patch](patches/README.md), envia mensagens
 (veja [Recursos e limites](#recursos-e-limites)).
 
 | Pasta | Conteúdo |
@@ -218,7 +219,8 @@ mensagens ou controles do Android. Veja o contrato em [Servidor](https://github.
 **Compatibilidade com o upstream.** O servidor do upstream ([marmottajr/habblaud](https://github.com/marmottajr/habblaud))
 atende só parte do aplicativo. Login, lista de sessões, recentes, conversas e respostas a aprovações e perguntas
 funcionam, conforme `HABBLAUD_REMOTE_ALLOW` e os recursos ligados no servidor. Mensagens ficam bloqueadas no aplicativo,
-porque o upstream não anuncia `messageSessionGuard` nem confere `expectedSessionId`. Interrupção (`POST /api/messages/control`) e sessões omp não existem no upstream (conferido na versão 1.2.0).
+porque o upstream não anuncia `messageSessionGuard` nem confere `expectedSessionId`; o [patch](patches/README.md) resolve
+isso enquanto o [PR #347](https://github.com/marmottajr/habblaud/pull/347) não é aceito. Interrupção (`POST /api/messages/control`) e sessões omp não existem no upstream (conferido na versão 1.2.0).
 Para usar todos os recursos, rode o servidor [andersonrfsilva/habblaud](https://github.com/andersonrfsilva/habblaud).
 
 Recentes cobre até 150 sessões dos últimos 7 dias. A conversa começa com até 500 entradas dos aproximadamente 4 MiB

@@ -56,6 +56,9 @@ class PermissionDecisionTest {
     @Test fun expiryAndConflictCloseWithoutDecision() {
         assertTrue(permissionExpired(100, 100))
         assertFalse(permissionExpired(101, 100))
+        assertEquals(101, shownDeadline(101))
+        assertNull(shownDeadline(9_007_199_254_740_991L)) // aprovação sem prazo
+        assertNull(shownDeadline(null))
         assertTrue(permissionClosed(404))
         assertTrue(permissionClosed(409))
         assertFalse(permissionClosed(500))
