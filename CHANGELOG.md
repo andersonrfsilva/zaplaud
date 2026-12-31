@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.18.34 - 2026-12-31
+
+- **Menu `/`:** navegar pelos comandos com as setas não fecha mais o app.
+
 ## 1.18.33 - 2026-12-31
 
 - **Aprovações sem prazo:** a tela não mostra mais uma data no ano 287396.

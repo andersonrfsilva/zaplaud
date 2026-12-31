@@ -144,13 +144,15 @@ private fun PickerRows(
             else -> LazyColumn(state = list) {
                 itemsIndexed(rows, key = { _, skill -> skill.tag }) { position, skill ->
                     val favorite = history?.favorites?.contains(skill.name) == true
-                    Surface(color = if (position == index) MaterialTheme.colorScheme.secondaryContainer
+                    // Ler `index` dentro de `semantics` derruba o app quando a lista já soltou a linha.
+                    val current = position == index
+                    Surface(color = if (current) MaterialTheme.colorScheme.secondaryContainer
                         else MaterialTheme.colorScheme.surfaceContainer) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             TextButton(
                                 onClick = { onChoose(skill) }, enabled = canInsert(skill),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                modifier = Modifier.weight(1f).testTag(skill.tag).semantics { selected = position == index },
+                                modifier = Modifier.weight(1f).testTag(skill.tag).semantics { selected = current },
                             ) {
                                 Column(Modifier.fillMaxWidth()) {
                                     Text(if (skill.completionText != null) skill.name else
