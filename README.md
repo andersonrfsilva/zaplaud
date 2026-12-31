@@ -3,6 +3,15 @@
 Cliente nativo do [Habblaud](https://github.com/andersonrfsilva/habblaud) para Android, iPad, Linux e macOS: acompanhe
 seus agentes de IA, leia as conversas, responda a perguntas e aprovações e envie mensagens.
 
+![Zaplaud no Linux, com agentes simulados](docs/imagens/conversa.png)
+
+- Conversas ao vivo e histórico, com Markdown, código e o uso de ferramentas recolhido.
+- Aprovações e perguntas respondidas de onde você estiver, com avisos no Android e no desktop.
+- Vários servidores numa lista só, com subagentes e cota semanal.
+
+Projeto independente, sem vínculo oficial com o Habblaud. Ainda não há pacotes para baixar aqui: veja
+[Compilar e instalar](#compilar-e-instalar) (Android) e [Desktop](docs/desktop.md).
+
 O Zaplaud é um projeto separado do servidor. Todos os recursos dependem do Habblaud de `andersonrfsilva/habblaud`; com o
 [projeto original](https://github.com/marmottajr/habblaud) ele lê conversas e responde a aprovações
 (veja [Recursos e limites](#recursos-e-limites)).
