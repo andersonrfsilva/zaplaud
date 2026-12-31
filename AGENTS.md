@@ -11,7 +11,8 @@ comum (`android/shared/src/commonMain`). O servidor é outro repositório, por p
 - Mudança de API precisa funcionar com servidor antigo: rota ausente responde 404.
 - Verificação: `android/gradlew -p android :shared:testAndroidHostTest :shared:jvmTest :app:testDebugUnitTest`; para a
   trava de aparelhos, `bash scripts/device-guard.test.sh`.
-- Não versione IPs, nomes de máquinas, caminhos pessoais nem segredos: o repositório pode se tornar público.
+- Não versione IPs, nomes de máquinas, caminhos pessoais nem segredos: o repositório é público.
+- Pendências da release e do PR no Habblaud original: `handoff/ESTADO_ATUAL.md`.
 
 Testes em emulador, simulador, Xvfb, sessão gráfica ou aparelhos do dono só com autorização expressa dele nesta sessão,
 que nomeie o alvo. "Confere aí" ou pedido de mudança não é autorização. Com ela, use `ZAPLAUD_TESTE_AUTORIZADO=1` e, no
