@@ -6,7 +6,7 @@ Atualizado em 2026-12-31.
 
 - **GitHub:** rascunho com APK, pacote Linux x64, patch e `SHA256SUMS`. Falta o dono autorizar a publicação:
   `gh release edit v2026.12.31 -R andersonrfsilva/zaplaud --draft=false`.
-- **APK:** assinatura, pacote e versão conferidos; não foi instalado em aparelho. Teste antes de publicar.
+- **APK:** instalado em um aparelho do dono sobre a 1.18.32, com SHA-256 conferido. Falta conferir na tela.
 - **Updater:** ainda oferece a 1.18.32 no Android e a 1.18.30 no Linux. Depende do ok do dono e do `PUBLISH_TOKEN`:
   `scripts/publicar-zaplaud.sh v2026.12.31` e `scripts/publicar-zaplaud-desktop.sh v2026.12.31 linux`. Os scripts
   reaproveitam os arquivos de `dados/entregas/`.
