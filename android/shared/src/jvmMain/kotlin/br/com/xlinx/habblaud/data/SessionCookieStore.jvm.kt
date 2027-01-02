@@ -5,8 +5,12 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Base64
 import java.util.HexFormat
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
 
+// O prazo inclui o usuário digitando a senha no diálogo de desbloqueio do chaveiro.
+private const val KEYRING_TIMEOUT_SECONDS = 300L
 private const val SERVICE = "br.com.xlinx.zaplaud.kotlin"
 private const val ACCOUNT = "remote-session"
 private const val KEYCHAIN_PREFIX = "b64:"
@@ -55,18 +59,42 @@ internal actual class SecureSessionStorage actual constructor() {
         var memory: String? = null
     }
 
+    private fun readStreamAsync(stream: java.io.InputStream): Pair<Thread, AtomicReference<Result<String>>> {
+        val result = AtomicReference<Result<String>>()
+        val thread = Thread({
+            result.set(runCatching { stream.bufferedReader(Charsets.UTF_8).use { it.readText() } })
+        }, "zaplaud-keyring-io").apply { isDaemon = true; start() }
+        return thread to result
+    }
+
+    private fun awaitReader(pair: Pair<Thread, AtomicReference<Result<String>>>, label: String): String {
+        val (thread, ref) = pair
+        thread.join(5_000)
+        val res = ref.get() ?: error("$label (timeout ao ler saída)")
+        return res.getOrElse { cause -> throw IllegalStateException("$label (erro ao ler saída)", cause) }
+    }
+
     // Secret Service via stdin: never pass cookies in command arguments or through JNA in Native Image.
     private fun secret(action: String, value: String? = null): String? {
         val args = mutableListOf(secretTool, action)
         if (value != null) args.add("--label=Zaplaud Kotlin")
         args.addAll(listOf("service", SERVICE, "account", ACCOUNT))
         val process = ProcessBuilder(args).redirectError(ProcessBuilder.Redirect.INHERIT).start()
-        process.outputStream.bufferedWriter(Charsets.UTF_8).use { if (value != null) it.write(value) }
-        val output = process.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        val status = process.waitFor()
-        if (status == 1 && action != "store" && output.isEmpty()) return null
-        check(status == 0) { "Secret Service: $action ($status)" }
-        return output.trimEnd('\n')
+        try {
+            val outReader = readStreamAsync(process.inputStream)
+            process.outputStream.bufferedWriter(Charsets.UTF_8).use { if (value != null) it.write(value) }
+            if (!process.waitFor(KEYRING_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                error("Secret Service: $action (timeout)")
+            }
+            val output = awaitReader(outReader, "Secret Service: $action")
+            val status = process.exitValue()
+            if (status == 1 && action != "store" && output.isEmpty()) return null
+            check(status == 0) { "Secret Service: $action ($status)" }
+            return output.trimEnd('\n')
+        } finally {
+            process.destroy()
+        }
     }
 
     private fun macKeychain(action: MacKeychainAction, value: String? = null): String? {
@@ -78,10 +106,17 @@ internal actual class SecureSessionStorage actual constructor() {
         val process = ProcessBuilder(listOf("/usr/bin/security") + arguments)
             .apply { environment()["LC_ALL"] = "C" }.start()
         try {
+            // Drena stdout e stderr em threads daemon dedicadas antes de escrever stdin (evita deadlock de pipe).
+            val errReader = readStreamAsync(process.errorStream)
+            val outReader = readStreamAsync(process.inputStream)
             process.outputStream.bufferedWriter(Charsets.UTF_8).use { if (write) it.write("$command\n") }
-            val output = process.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val diagnostic = process.errorStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val status = process.waitFor()
+            if (!process.waitFor(KEYRING_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                error("Chaveiro do macOS: $action (timeout)")
+            }
+            val output = awaitReader(outReader, "Chaveiro do macOS: $action")
+            val diagnostic = awaitReader(errReader, "Chaveiro do macOS: $action")
+            val status = process.exitValue()
             if (!write && (status == 44 || (status != 0 && diagnostic.contains("could not be found")))) return null
             check(status == 0) { "Chaveiro do macOS: $action ($status)" }
             return if (action == MacKeychainAction.READ) decodeKeychainCookie(output.removeSuffix("\n")) else null
