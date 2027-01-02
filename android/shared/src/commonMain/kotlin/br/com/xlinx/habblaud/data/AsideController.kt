@@ -8,10 +8,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -62,7 +63,13 @@ class AsideController(
     private val request: suspend (String, String?) -> String,
     private val scope: CoroutineScope,
     private val unauthorized: () -> Unit,
+    private val requestJson: (suspend (String, JsonObject?) -> String)? = null,
 ) {
+    constructor(api: HabblaudApi, scope: CoroutineScope, unauthorized: () -> Unit) :
+        this({ path, body -> api.request(path, body?.let { wireJson.parseToJsonElement(it).jsonObject }) }, scope, unauthorized, { path, body -> api.request(path, body) })
+
+    private suspend fun callEndpoint(path: String, body: JsonObject? = null): String =
+        if (requestJson != null) requestJson.invoke(path, body) else request(path, body?.toString())
     private val mutable = MutableStateFlow(AsideState())
     val state: StateFlow<AsideState> = mutable
     private var poller: Job? = null
@@ -89,7 +96,7 @@ class AsideController(
         paused = true
         askJob?.cancel(); askJob = null
         poller?.cancel(); poller = null
-        mutable.value = mutable.value.copy(sending = false)
+        mutable.update { it.copy(sending = false) }
     }
 
     fun resume() {
@@ -100,13 +107,13 @@ class AsideController(
     fun retry() {
         if (mutable.value.agentId == null) return
         paused = false
-        mutable.value = mutable.value.copy(loading = true, error = null)
+        mutable.update { it.copy(loading = true, error = null) }
         poll()
     }
 
-    fun choose(topicId: String) { mutable.value = mutable.value.copy(topicId = topicId, fresh = false, error = null) }
+    fun choose(topicId: String) { mutable.update { it.copy(topicId = topicId, fresh = false, error = null) } }
 
-    fun startNew() { mutable.value = mutable.value.copy(fresh = true, error = null) }
+    fun startNew() { mutable.update { it.copy(fresh = true, error = null) } }
 
     fun ask(question: String, onAccepted: () -> Unit = {}) {
         val current = mutable.value
@@ -114,15 +121,17 @@ class AsideController(
         val text = question.trim()
         if (text.isEmpty() || text.length > ASIDE_QUESTION_MAX || current.sending || current.topic?.turns?.any { it.running } == true) return
         val topicId = current.topic?.id
-        mutable.value = current.copy(sending = true, error = null)
+        mutable.update { it.copy(sending = true, error = null) }
         askJob?.cancel()
         askJob = scope.launch {
-            val result = callJson(agentId) { request("/api/asides", buildJsonObject { put("agentId", agentId); put("question", text); topicId?.let { put("topicId", it) } }.toString()) }
+            val result = callJson(agentId) { callEndpoint("/api/asides", buildJsonObject { put("agentId", agentId); put("question", text); topicId?.let { put("topicId", it) } }) }
             val topic = (result?.get("topic") as? JsonObject)?.let(::parseAsideTopic)
-            val now = mutable.value
-            if (now.agentId != agentId) return@launch
-            mutable.value = if (topic == null) now.copy(sending = false)
-            else now.copy(sending = false, topics = listOf(topic) + now.topics.filter { it.id != topic.id }, topicId = topic.id, fresh = false)
+            if (mutable.value.agentId != agentId) return@launch
+            mutable.update { now ->
+                if (now.agentId != agentId) now
+                else if (topic == null) now.copy(sending = false)
+                else now.copy(sending = false, topics = listOf(topic) + now.topics.filter { it.id != topic.id }, topicId = topic.id, fresh = false)
+            }
             if (topic != null) {
                 onAccepted()
                 poll()
@@ -135,7 +144,7 @@ class AsideController(
         val agentId = current.agentId ?: return
         val topic = current.topic ?: return
         scope.launch {
-            call(agentId) { request("/api/asides/${topic.id.encodeURLPathPart()}/cancel", buildJsonObject { put("agentId", agentId) }.toString()) } ?: return@launch
+            call(agentId) { callEndpoint("/api/asides/${topic.id.encodeURLPathPart()}/cancel", buildJsonObject { put("agentId", agentId) }) } ?: return@launch
             poll()
         }
     }
@@ -150,11 +159,14 @@ class AsideController(
         poller = scope.launch {
             while (true) {
                 dirty = false
-                val parsed = callJson(agentId) { request("/api/asides?agentId=${agentId.encodeURLParameter()}", null) }
-                val now = mutable.value
-                if (now.agentId != agentId) return@launch
+                val parsed = callJson(agentId) { callEndpoint("/api/asides?agentId=${agentId.encodeURLParameter()}") }
+                if (mutable.value.agentId != agentId) return@launch
                 val topics = parsed?.objects("topics")?.mapNotNull(::parseAsideTopic)
-                mutable.value = if (topics == null) now.copy(loading = false) else now.copy(loading = false, topics = topics, error = null)
+                mutable.update { now ->
+                    if (now.agentId != agentId) now
+                    else if (topics == null) now.copy(loading = false)
+                    else now.copy(loading = false, topics = topics, error = null)
+                }
                 if (dirty) continue
                 if (topics == null) {
                     if (!mutable.value.running) break
@@ -174,12 +186,8 @@ class AsideController(
     } catch (e: Exception) {
         if (e is CancellationException) throw e
         if (e is ApiException && e.status == 401) unauthorized()
-        val message = when (e) {
-            is ApiException -> e.detail ?: "network"
-            is SerializationException, is IllegalArgumentException -> "network"
-            else -> "network"
-        }
-        if (mutable.value.agentId == agentId) mutable.value = mutable.value.copy(error = message)
+        val message = (e as? ApiException)?.detail ?: "network"
+        mutable.update { if (it.agentId == agentId) it.copy(error = message) else it }
         null
     }
 
@@ -189,7 +197,7 @@ class AsideController(
     } catch (e: Exception) {
         if (e is CancellationException) throw e
         if (e is ApiException && e.status == 401) unauthorized()
-        if (mutable.value.agentId == agentId) mutable.value = mutable.value.copy(error = (e as? ApiException)?.detail ?: "network")
+        mutable.update { if (it.agentId == agentId) it.copy(error = (e as? ApiException)?.detail ?: "network") else it }
         null
     }
 }

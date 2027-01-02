@@ -161,7 +161,15 @@ actual fun openDownload(file: SavedDownload) {
         setDataAndType(uri, mime(file.name))
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-    storageContext.startActivity(intent)
+    try {
+        storageContext.startActivity(intent)
+    } catch (_: android.content.ActivityNotFoundException) {
+        val fallback = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "*/*")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        storageContext.startActivity(Intent.createChooser(fallback, file.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
 }
 actual fun showDownloadFolder(file: SavedDownload) {
     error("A pasta Downloads não pode ser aberta nesta plataforma.")

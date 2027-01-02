@@ -11,6 +11,8 @@ import org.jetbrains.compose.resources.getPluralString
 import org.jetbrains.compose.resources.getString
 
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -29,6 +31,8 @@ suspend fun watchAlerts(
     supervisorScope {
         val rules = MutableStateFlow(store.notificationRules.first())
         val refresh = launch { store.notificationRules.collect { rules.value = it } }
+        val reconnectSignal = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val networkMonitor = launch { debouncedNetworkChanges().collect { reconnectSignal.tryEmit(Unit) } }
         fun deliver(event: AgentEvent) { if (rules.value.allows(event)) notify(event) }
         try {
             origins.map { origin -> launch {
@@ -48,7 +52,10 @@ suspend fun watchAlerts(
                         var permanentFailure = false
                         try {
                             // Servidores antigos ignoram a opção e enviam o snapshot completo no mesmo formato.
-                            streams.stream("/api/stream?view=alerts").collect { event -> lock.withLock {
+                            streams.stream(
+                                path = { "/api/stream?view=alerts" },
+                                wakeup = reconnectSignal,
+                            ).collect { event -> lock.withLock {
                                 when (event) {
                                     is StreamEvent.Failure -> if (event.status in setOf(-1, 401, 403)) permanentFailure = true else Unit
                                     is StreamEvent.Reconnecting -> Unit
@@ -108,6 +115,7 @@ suspend fun watchAlerts(
                 }
             } }.joinAll()
         } finally {
+            networkMonitor.cancel()
             refresh.cancel()
         }
     }

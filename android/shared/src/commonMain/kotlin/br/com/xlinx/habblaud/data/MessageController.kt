@@ -10,9 +10,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.io.IOException
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.jsonObject
@@ -25,19 +27,8 @@ import kotlinx.serialization.json.add
 import br.com.xlinx.habblaud.data.AttachmentBody
 import kotlin.random.Random
 
-private val HEX_CHARS = "0123456789abcdef"
-
 /** Gera um identificador aleatório compatível com `/^[A-Za-z0-9_-]{1,64}$/` (32 chars hex = 128 bits). */
-internal fun newClientRequestId(): String {
-    val bytes = Random.nextBytes(16)
-    return buildString(32) {
-        for (b in bytes) {
-            val v = b.toInt() and 0xff
-            append(HEX_CHARS[v ushr 4])
-            append(HEX_CHARS[v and 0x0f])
-        }
-    }
-}
+internal fun newClientRequestId(): String = bytesToHex(Random.nextBytes(16))
 
 internal fun supportsSessionControl(provider: String?) = provider == "omp" || provider == "zeroclaw" || provider == "commandcode"
 /** A caixa de texto completa: gestos no clipe e no Enviar e comandos `/`. */
@@ -119,9 +110,15 @@ class MessageController(
     private val attachmentBody: ((Attachment, (Long) -> Unit) -> AttachmentBody)? = null,
     private val idempotencySupported: () -> Boolean = { false },
     private val asideDelivery: (SessionKey) -> Boolean = { false },
+    private val requestJson: (suspend (String, JsonObject?) -> String)? = null,
 ) {
     constructor(api: HabblaudApi, store: LocalStateStore, scope: CoroutineScope, eligible: (SessionKey, String) -> Boolean, changed: () -> Unit, unauthorized: () -> Unit, idempotencySupported: () -> Boolean = { false }, asideDelivery: (SessionKey) -> Boolean = { false }) :
-        this({ path, body -> api.request(path, body?.let { wireJson.parseToJsonElement(it).jsonObject }) }, store, scope, eligible, changed, unauthorized, api.attachments, api::upload, store::usesAttachment, idempotencySupported = idempotencySupported, asideDelivery = asideDelivery)
+        this({ path, body -> api.request(path, body?.let { wireJson.parseToJsonElement(it).jsonObject }) }, store, scope, eligible, changed, unauthorized, api.attachments, api::upload, store::usesAttachment, idempotencySupported = idempotencySupported, asideDelivery = asideDelivery, requestJson = { path, body -> api.request(path, body) })
+
+    private suspend fun callApi(path: String, body: JsonObject? = null): JsonObject {
+        val raw = if (requestJson != null) requestJson.invoke(path, body) else request(path, body?.toString())
+        return wireJson.parseToJsonElement(raw).jsonObject
+    }
 
     private val mutable = MutableStateFlow(ComposerState())
     val state: StateFlow<ComposerState> = mutable
@@ -139,10 +136,15 @@ class MessageController(
     private var visible = false
     private var generation = 0
     private val uploadJobs = mutableMapOf<SessionKey, Job>()
+    private val commandJobsLock = SessionLock()
     private val commandJobs = mutableSetOf<Job>()
     private fun trackCommand(job: Job) {
-        commandJobs.add(job)
-        job.invokeOnCompletion { commandJobs.remove(job) }
+        commandJobsLock.lock()
+        try { commandJobs.add(job) } finally { commandJobsLock.unlock() }
+        job.invokeOnCompletion {
+            commandJobsLock.lock()
+            try { commandJobs.remove(job) } finally { commandJobsLock.unlock() }
+        }
     }
     private val activeUploads = mutableMapOf<String, Int>()
     private val pendingRelease = mutableSetOf<Attachment>()
@@ -160,9 +162,13 @@ class MessageController(
         visible = false
         poll?.cancel(); controlPoll?.cancel(); poll = null; controlPoll = null
         uploadJobs.values.toList().forEach { it.cancel() }
-        commandJobs.toList().forEach { it.cancel() }
-        if (state.value.commandResult?.status == "pending") {
-            mutable.value = state.value.copy(commandResult = state.value.commandResult?.copy(status = "unknown"))
+        val activeCommands = run {
+            commandJobsLock.lock()
+            try { commandJobs.toList() } finally { commandJobsLock.unlock() }
+        }
+        activeCommands.forEach { it.cancel() }
+        mutable.update { current ->
+            if (current.commandResult?.status == "pending") current.copy(commandResult = current.commandResult.copy(status = "unknown")) else current
         }
     }
     /**
@@ -241,13 +247,16 @@ class MessageController(
     fun dismissConfirmation() { mutable.value = mutable.value.copy(error = null) }
     fun close() { generation++; poll?.cancel(); controlPoll?.cancel(); mutable.value = ComposerState() }
     fun edit(text: String = state.value.draft.text, files: List<Attachment> = state.value.draft.attachments) {
-        val key = state.value.key ?: return
-        if (state.value.loading || text.length > MESSAGE_TEXT_LIMIT) return
-        if (text == state.value.draft.text && files == state.value.draft.attachments) return
+        editAndPersist(text, files)
+    }
+    private fun editAndPersist(text: String = state.value.draft.text, files: List<Attachment> = state.value.draft.attachments): Job? {
+        val key = state.value.key ?: return null
+        if (state.value.loading || text.length > MESSAGE_TEXT_LIMIT) return null
+        if (text == state.value.draft.text && files == state.value.draft.attachments) return null
         val draft = MessageDraft(text, state.value.draft.revision + 1, files)
         drafts[key] = draft
         mutable.value = mutable.value.copy(draft = draft, error = null, errorDetail = null)
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        return scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try { withContext(NonCancellable) { store.updateMessage(key) { if (it.draft.revision < draft.revision) it.copy(draft = draft) else it } } }
             catch (e: Exception) { if (e is CancellationException) throw e; if (state.value.key == key) mutable.value = mutable.value.copy(error = "storage") }
         }
@@ -287,12 +296,11 @@ class MessageController(
     fun remove(item: Attachment) {
         val key = state.value.key ?: return
         val remaining = state.value.draft.attachments.filterNot { it == item }
-        edit(files = remaining)
-        mutable.value = mutable.value.copy(unavailable = state.value.unavailable - item.uri)
-        val draft = state.value.draft
+        val persistJob = editAndPersist(files = remaining)
+        mutable.update { it.copy(unavailable = it.unavailable - item.uri) }
         scope.launch {
             withContext(NonCancellable) {
-                store.updateMessage(key) { if (it.draft.revision < draft.revision) it.copy(draft = draft) else it }
+                persistJob?.join()
                 releaseUnused(listOf(item))
             }
         }
@@ -369,7 +377,7 @@ class MessageController(
                     requestId?.let { put("clientRequestId", it) }
                 }
                 dispatched = true
-                val response = wireJson.parseToJsonElement(request("/api/messages", body.toString())).jsonObject
+                val response = callApi("/api/messages", body)
                 requestIds.remove(requestKey)
                 val id = requireNotNull(response.string("id"))
                 val status = requireNotNull(response.string("status"))
@@ -451,7 +459,7 @@ class MessageController(
                     put("expectedSessionId", key.sessionId)
                 }
                 dispatched = true
-                val response = wireJson.parseToJsonElement(request("/api/messages/control", body.toString())).jsonObject
+                val response = callApi("/api/messages/control", body)
                 val op = MessageOperation(requireNotNull(response.string("id")), requireNotNull(response.string("status")), stopAt, response.string("error"))
                 withContext(NonCancellable) { store.updateMessage(key) { it.copy(control = op) } }
                 if (state.value.key == key) mutable.value = state.value.copy(control = op, stopAcknowledged = stopConfirmed(key, op))
@@ -496,7 +504,7 @@ class MessageController(
         scope.launch {
             var reason: String? = null
             val result = try {
-                val response = wireJson.parseToJsonElement(request("/api/messages/control", buildJsonObject { put("agentId", agentId); fields(); put("expectedSessionId", key.sessionId) }.toString())).jsonObject
+                val response = callApi("/api/messages/control", buildJsonObject { put("agentId", agentId); fields(); put("expectedSessionId", key.sessionId) })
                 // O servidor só enfileira: acompanha o pedido até a sessão confirmar (delivered) ou recusar (failed).
                 val id = requireNotNull(response.string("id"))
                 var status = response.string("status")
@@ -505,7 +513,7 @@ class MessageController(
                 while (status !in setOf("delivered", "failed") && tries++ < 15 && visible && state.value.key == key) {
                     delay(2000)
                     status = try {
-                        val latest = wireJson.parseToJsonElement(request("/api/messages/${id.encodeURLPathPart()}", null)).jsonObject
+                        val latest = callApi("/api/messages/${id.encodeURLPathPart()}")
                         reason = latest.string("error")
                         latest.string("status")
                     } catch (e: CancellationException) {
@@ -537,63 +545,62 @@ class MessageController(
             }
         }.also(::trackCommand)
     }
-    fun dismissCommandResult() { mutable.value = mutable.value.copy(commandResult = null) }
+    fun dismissCommandResult() { mutable.update { it.copy(commandResult = null) } }
     private fun pollControl(key: SessionKey, operation: MessageOperation?) {
         controlPoll?.cancel()
-        if (!visible || operation?.id == null || operation.status in setOf("delivered", "failed")) return
-        controlPoll = scope.launch {
-            val id = operation.id
-            fun currentOperation(): Boolean = visible && state.value.key == key && state.value.control?.id == id
-            var op: MessageOperation = operation
-            while (currentOperation()) {
-                delay(2000)
-                try {
-                    if (!currentOperation()) break
-                    val response = wireJson.parseToJsonElement(request("/api/messages/${id.encodeURLPathPart()}", null)).jsonObject
-                    if (!currentOperation()) break
-                    op = op.copy(status = requireNotNull(response.string("status")), error = response.string("error"))
-                    store.updateMessage(key) { if (it.control?.id == id) it.copy(control = op) else it }
-                    if (currentOperation()) mutable.value = state.value.copy(control = op, controlError = op.error, stopAcknowledged = stopConfirmed(key, op))
-                    if (op.status in setOf("delivered", "failed", "unknown")) break
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    if (!currentOperation()) break
-                    if (e is ApiException && e.status == 401) { unauthorized(); break }
-                    if (e is ApiException && e.status == 404) {
-                        op = op.copy(status = "unknown")
-                        store.updateMessage(key) { if (it.control?.id == id) it.copy(control = op) else it }
-                        if (currentOperation()) mutable.value = state.value.copy(control = op)
-                        break
-                    }
-                }
-            }
-        }
+        controlPoll = pollOperation(key, operation, isControl = true)
     }
     private fun poll(key: SessionKey, operation: MessageOperation?) {
         poll?.cancel()
-        if (!visible || operation?.id == null || operation.status in setOf("delivered", "failed")) return
-        poll = scope.launch {
+        poll = pollOperation(key, operation, isControl = false)
+    }
+    private fun pollOperation(key: SessionKey, operation: MessageOperation?, isControl: Boolean): Job? {
+        if (!visible || operation?.id == null || operation.status in setOf("delivered", "failed")) return null
+        val id = operation.id
+        fun keepPolling(): Boolean = visible && state.value.key == key &&
+            (!isControl || state.value.control?.id == id)
+        fun matchesCurrent(): Boolean = visible && state.value.key == key &&
+            (if (isControl) state.value.control?.id == id else state.value.operation?.id == id)
+        return scope.launch {
             var op: MessageOperation = operation
-            while (visible && state.value.key == key) {
-                delay(2000)
+            var transientErrors = 0
+            while (keepPolling()) {
+                val backoffMs = if (transientErrors == 0) 2000L else (2000L shl minOf(transientErrors - 1, 3)).coerceAtMost(15_000L)
+                delay(backoffMs)
                 try {
-                    val id = op.id ?: break
-                    val encoded = id.encodeURLPathPart()
-                    val response = wireJson.parseToJsonElement(request("/api/messages/$encoded", null)).jsonObject
+                    if (!keepPolling()) break
+                    val response = callApi("/api/messages/${id.encodeURLPathPart()}")
+                    if (!keepPolling()) break
+                    transientErrors = 0
                     op = op.copy(status = requireNotNull(response.string("status")), error = response.string("error"))
-                    if (op.status == "delivered") delivered(key, id) else if (op.status == "failed") awaitingDelivery.remove(id)
-                    store.updateMessage(key) { if (it.operation?.id == id) it.copy(operation = op) else it }
-                    if (state.value.key == key && state.value.operation?.id == id) mutable.value = state.value.copy(operation = op)
+                    if (!isControl) {
+                        if (op.status == "delivered") delivered(key, id) else if (op.status == "failed") awaitingDelivery.remove(id)
+                    }
+                    store.updateMessage(key) {
+                        if (isControl) { if (it.control?.id == id) it.copy(control = op) else it }
+                        else { if (it.operation?.id == id) it.copy(operation = op) else it }
+                    }
+                    if (matchesCurrent()) mutable.update { state ->
+                        if (isControl) state.copy(control = op, controlError = op.error, stopAcknowledged = stopConfirmed(key, op))
+                        else state.copy(operation = op)
+                    }
                     if (op.status in setOf("delivered", "failed", "unknown")) break
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
+                    if (!keepPolling()) break
                     if (e is ApiException && e.status == 401) { unauthorized(); break }
                     if (e is ApiException && e.status == 404) {
                         op = op.copy(status = "unknown")
-                        store.updateMessage(key) { if (it.operation?.id == op.id) it.copy(operation = op) else it }
-                        if (state.value.key == key && state.value.operation?.id == op.id) mutable.value = state.value.copy(operation = op)
+                        store.updateMessage(key) {
+                            if (isControl) { if (it.control?.id == id) it.copy(control = op) else it }
+                            else { if (it.operation?.id == id) it.copy(operation = op) else it }
+                        }
+                        if (matchesCurrent()) mutable.update { state ->
+                            if (isControl) state.copy(control = op) else state.copy(operation = op)
+                        }
                         break
                     }
+                    transientErrors++
                 }
             }
         }

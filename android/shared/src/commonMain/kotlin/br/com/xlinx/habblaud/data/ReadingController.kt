@@ -156,6 +156,7 @@ class ReadingController internal constructor(
     private var recentJob: Job? = null
     private var castJob: Job? = null
     private val reconnectSignal = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private val sessionsCacheLock = SessionLock()
     private var sessionsCacheJob: Job? = null
     private var pendingCachedSessions: List<SessionItem>? = null
     private val recentLock = Mutex()
@@ -176,7 +177,7 @@ class ReadingController internal constructor(
     val messages = MessageController(api, store, scope, ::canSend, ::changed, unauthorized, idempotencySupported = { mutable.value.idempotency },
         asideDelivery = { key -> mutable.value.selected?.let { it.key == key && it.asideDelivery } == true })
     /** Bate-papo paralelo do agente aberto; fecha junto com a conversa. */
-    val asides = AsideController({ path, body -> api.request(path, body?.let { wireJson.parseToJsonElement(it).jsonObject }) }, scope, unauthorized)
+    val asides = AsideController(api, scope, unauthorized)
     private fun canSend(key: SessionKey, agentId: String): Boolean {
         val current = mutable.value
         return active && accessReady && current.connection == "connected" && current.messagesAllowed && current.messageGuard &&
@@ -491,22 +492,37 @@ class ReadingController internal constructor(
 
     private fun scheduleSessionsCacheSave(sessions: List<SessionItem>) {
         if (liveItem != null) return
-        pendingCachedSessions = sessions
-        if (sessionsCacheJob != null) return
-        sessionsCacheJob = launchPersist(persistScope) {
-            delay(5_000)
-            sessionsCacheJob = null
-            val snapshot = pendingCachedSessions ?: return@launchPersist
-            pendingCachedSessions = null
-            store.setCachedSessions(api.origin, snapshot)
-        }
+        sessionsCacheLock.lock()
+        try {
+            pendingCachedSessions = sessions
+            if (sessionsCacheJob != null) return
+            sessionsCacheJob = launchPersist(persistScope) {
+                delay(5_000)
+                val snapshot = run {
+                    sessionsCacheLock.lock()
+                    try {
+                        sessionsCacheJob = null
+                        val s = pendingCachedSessions
+                        pendingCachedSessions = null
+                        s
+                    } finally { sessionsCacheLock.unlock() }
+                } ?: return@launchPersist
+                store.setCachedSessions(api.origin, snapshot)
+            }
+        } finally { sessionsCacheLock.unlock() }
     }
 
     private fun flushSessionsCacheSave() {
-        val snapshot = pendingCachedSessions ?: return
-        pendingCachedSessions = null
-        sessionsCacheJob?.cancel()
-        sessionsCacheJob = null
+        val snapshot = run {
+            sessionsCacheLock.lock()
+            try {
+                val s = pendingCachedSessions ?: return
+                pendingCachedSessions = null
+                sessionsCacheJob?.cancel()
+                sessionsCacheJob = null
+                s
+            } finally { sessionsCacheLock.unlock() }
+        }
         launchPersist(persistScope) { store.setCachedSessions(api.origin, snapshot) }
     }
 
@@ -564,7 +580,11 @@ class ReadingController internal constructor(
         readingVisibleKey = null
         networkJob?.cancel(); networkJob = null
         stateJob?.cancel(); conversationJob?.cancel(); recentJob?.cancel(); castJob?.cancel()
-        pendingSummaries.values.toList().forEach { it.cancel() }; pendingSummaries.clear()
+        val activeSummaries = run {
+            summariesLock.lock()
+            try { pendingSummaries.values.toList().also { pendingSummaries.clear() } } finally { summariesLock.unlock() }
+        }
+        activeSummaries.forEach { it.cancel() }
         messages.stop(); asides.pause(); api.cancelCalls()
         mutable.update {
             it.copy(connection = "offline", snapshotReady = false, accessReady = false, readingError = if (it.selected != null && it.readingError == null) "network" else it.readingError)
@@ -578,7 +598,7 @@ class ReadingController internal constructor(
         messages.close(); asides.close(); restore = null; readingVisibleKey = null
         if (liveItem == null) {
             val write = store.conversationWrite(api.origin, conversationEpoch)
-            launchPersist(scope) { store.setLastSession(null, write) }
+            launchPersist(persistScope) { store.setLastSession(null, write) }
         }
         mutable.update { it.copy(selected = null, entries = emptyList(), error = null, readingError = null) }
         refreshUnread()
@@ -635,6 +655,7 @@ class ReadingController internal constructor(
         scheduleCacheSave()
     }
     /** Resumos pedidos e ainda sem resposta: o mesmo item não pede duas vezes. */
+    private val summariesLock = SessionLock()
     private val pendingSummaries = HashMap<String, Deferred<Result<String>>>()
     /**
      * Pede o resumo ao servidor e guarda na conversa aberta, se ela ainda for a mesma quando a resposta chegar. O
@@ -646,12 +667,30 @@ class ReadingController internal constructor(
         if (!active) throw kotlinx.coroutines.CancellationException("Application is not active")
         val token = generation
         // runCatching: a falha volta para quem espera sem derrubar o escopo do controlador.
-        val job = pendingSummaries[key] ?: scope.async {
-            runCatching { api.summary(text) }.onSuccess { if (token == generation) { summaries[key] = it; scheduleCacheSave() } }
-        }.also { job -> pendingSummaries[key] = job; job.invokeOnCompletion { if (pendingSummaries[key] === job) pendingSummaries.remove(key) } }
+        val job = run {
+            summariesLock.lock()
+            try {
+                pendingSummaries[key] ?: scope.async {
+                    runCatching { api.summary(text) }.onSuccess { if (token == generation) { summaries[key] = it; scheduleCacheSave() } }
+                }.also { created ->
+                    pendingSummaries[key] = created
+                    created.invokeOnCompletion {
+                        summariesLock.lock()
+                        try { if (pendingSummaries[key] === created) pendingSummaries.remove(key) } finally { summariesLock.unlock() }
+                    }
+                }
+            } finally { summariesLock.unlock() }
+        }
         return job.await().getOrThrow()
     }
-    private fun dropSummaries() { summaries.clear(); pendingSummaries.values.forEach { it.cancel() }; pendingSummaries.clear() }
+    private fun dropSummaries() {
+        summaries.clear()
+        val activeSummaries = run {
+            summariesLock.lock()
+            try { pendingSummaries.values.toList().also { pendingSummaries.clear() } } finally { summariesLock.unlock() }
+        }
+        activeSummaries.forEach { it.cancel() }
+    }
     private fun scheduleCacheSave() {
         if (cachedKey != null) cacheSave.schedule()
     }
@@ -711,7 +750,7 @@ class ReadingController internal constructor(
         if (!sameSession) asides.close()
         if (!active || !accessReady || !mutable.value.terminalAllowed) return
         val base = if (item.agentId != null) "/api/agents/${encode(item.agentId)}/terminal" else "/api/sessions/${encode(item.key.account)}/${encode(item.key.sessionId)}/terminal"
-        if (cacheable) { val write = store.conversationWrite(api.origin, conversationEpoch); launchPersist(scope) { store.setLastSession(item.key, write) } }
+        if (cacheable) { val write = store.conversationWrite(api.origin, conversationEpoch); launchPersist(persistScope) { store.setLastSession(item.key, write) } }
         conversationJob = scope.launch {
             if (!resuming) {
                 // O que já foi lido aparece na hora; o servidor manda só o que veio depois da última entrada guardada.

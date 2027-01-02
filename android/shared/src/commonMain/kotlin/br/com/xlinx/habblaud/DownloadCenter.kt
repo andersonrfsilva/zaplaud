@@ -7,11 +7,14 @@ import br.com.xlinx.habblaud.data.SessionKey
 import br.com.xlinx.habblaud.data.downloadDelivery
 import br.com.xlinx.habblaud.data.downloadFile
 import kotlin.concurrent.Volatile
+import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.concurrent.atomics.incrementAndFetch
 import kotlinx.coroutines.*
 
 internal class FileDownload(val artifact: Artifact) {
+    val id: Long = nextId()
     val key get() = artifact.key
     val name get() = artifact.name
     var received by mutableStateOf(0L)
@@ -25,6 +28,12 @@ internal class FileDownload(val artifact: Artifact) {
     var reloadRequested by mutableStateOf(false)
     var reloaded by mutableStateOf(false)
     val running get() = saved == null && error == null && !cancelled
+
+    @OptIn(ExperimentalAtomicApi::class)
+    companion object {
+        private val counter = AtomicLong(0L)
+        private fun nextId(): Long = counter.incrementAndFetch()
+    }
 }
 
 /**
@@ -80,7 +89,23 @@ internal class DownloadCenter(
             try {
                 val target = create(item.name)
                 destination = target
-                source(item.key, target::write) { received, total -> item.received = received; item.total = total }
+                var lastProgressAt = 0L
+                var latestReceived = 0L
+                var latestTotal: Long? = null
+                source(item.key, target::write) { received, total ->
+                    latestReceived = received
+                    latestTotal = total
+                    val now = uiNowMillis()
+                    if (received == 0L || (total != null && received >= total) || now - lastProgressAt >= 100L) {
+                        lastProgressAt = now
+                        scope.launch {
+                            item.received = received
+                            item.total = total
+                        }
+                    }
+                }
+                item.received = latestReceived
+                item.total = latestTotal
                 currentCoroutineContext().ensureActive()
                 item.saved = target.complete()
                 destination = null
@@ -123,7 +148,7 @@ internal class DownloadRegistry(
             current[origin]?.let { return it }
             val created = DownloadCenter(scope, { drop(origin); unauthorized(origin) }, create) { key, write, progress ->
                 // A composição pode fechar seu cliente HTTP na rotação. Só o cookie é compartilhado por origem.
-                withContext(Dispatchers.Default) { HabblaudApi(origin).use { it.downloadKey(key, write, progress) } }
+                withContext(Dispatchers.IO) { HabblaudApi(origin).use { it.downloadKey(key, write, progress) } }
             }
             if (centers.compareAndSet(current, current + (origin to created))) return created
         }
@@ -144,7 +169,7 @@ internal class DownloadRegistry(
     }
 }
 
-internal val downloadRegistry = DownloadRegistry(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
+internal val downloadRegistry by lazy { DownloadRegistry(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)) }
 
 /** Fonte padrão: `file:<caminho>` pela árvore, `delivery:<id>` por entrega. */
 internal suspend fun HabblaudApi.downloadKey(key: String, write: suspend (ByteArray, Int) -> Unit, progress: (Long, Long?) -> Unit) {

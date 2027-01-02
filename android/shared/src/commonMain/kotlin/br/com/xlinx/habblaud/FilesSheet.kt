@@ -160,28 +160,33 @@ internal fun FilesSheet(api: HabblaudApi, center: DownloadCenter, onUnauthorized
                         path == null && !rootsLoading -> Text(stringResource(Res.string.files_no_roots), Modifier.align(Alignment.Center).then(liveStatus))
                         current == null -> Column(Modifier.align(Alignment.Center).then(liveStatus), horizontalAlignment = Alignment.CenterHorizontally) { CircularProgressIndicator(); Text(stringResource(Res.string.files_loading)) }
                         current.entries.isEmpty() -> Text(stringResource(Res.string.files_empty), Modifier.align(Alignment.Center))
-                        else -> LazyColumn(Modifier.fillMaxSize()) {
-                            items(current.entries.sortedWith(compareBy<FileEntry> { it.type != "dir" }.thenBy { it.name.lowercase() }), key = { it.name }) { entry ->
-                                val directory = entry.type == "dir"
-                                val full = current.path.trimEnd('/') + "/" + entry.name
-                                val action = when {
-                                    directory -> Modifier.clickable { path = full }
-                                    canPreview -> Modifier.clickable(onClickLabel = stringResource(Res.string.files_preview)) { preview = Artifact(fileKey(full), entry.name) }
-                                    else -> Modifier
-                                }
-                                Row(Modifier.fillMaxWidth().testTag("files-entry:${entry.name}").then(action).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (directory) Icon(Icons.Default.Folder, stringResource(Res.string.files_root))
-                                    Column(Modifier.weight(1f)) {
-                                        Text(entry.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                        Text(listOfNotNull(if (directory) null else fileSize(entry.size), entryTime(entry.mtime)).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    if (!directory && canPreview) TextButton(onClick = { preview = Artifact(fileKey(full), entry.name) }) {
-                                        Text(stringResource(Res.string.files_preview))
-                                    }
-                                    if (!directory) FileActions(center, Artifact(fileKey(full), entry.name), "files-download:${entry.name}", run)
-                                }
+                        else -> {
+                            val sortedEntries = remember(current.entries) {
+                                current.entries.sortedWith(compareBy<FileEntry> { it.type != "dir" }.thenBy { it.name.lowercase() })
                             }
-                            if (current.truncated) item { Text(stringResource(Res.string.files_truncated, current.entries.size)) }
+                            LazyColumn(Modifier.fillMaxSize()) {
+                                items(sortedEntries, key = { it.name }) { entry ->
+                                    val directory = entry.type == "dir"
+                                    val full = current.path.trimEnd('/') + "/" + entry.name
+                                    val action = when {
+                                        directory -> Modifier.clickable { path = full }
+                                        canPreview -> Modifier.clickable(onClickLabel = stringResource(Res.string.files_preview)) { preview = Artifact(fileKey(full), entry.name) }
+                                        else -> Modifier
+                                    }
+                                    Row(Modifier.fillMaxWidth().testTag("files-entry:${entry.name}").then(action).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (directory) Icon(Icons.Default.Folder, contentDescription = null)
+                                        Column(Modifier.weight(1f)) {
+                                            Text(entry.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            Text(listOfNotNull(if (directory) null else fileSize(entry.size), entryTime(entry.mtime)).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        if (!directory && canPreview) TextButton(onClick = { preview = Artifact(fileKey(full), entry.name) }) {
+                                            Text(stringResource(Res.string.files_preview))
+                                        }
+                                        if (!directory) FileActions(center, Artifact(fileKey(full), entry.name), "files-download:${entry.name}", run)
+                                    }
+                                }
+                                if (current.truncated) item { Text(stringResource(Res.string.files_truncated, current.entries.size)) }
+                            }
                         }
                     }
                 }
@@ -261,7 +266,7 @@ internal fun FileDownloads(center: DownloadCenter, run: (Artifact, Boolean) -> U
         }
     }
     LazyColumn(Modifier.heightIn(max = maxHeight)) {
-        items(downloads) { item -> DownloadRow(item, run) }
+        items(downloads, key = { it.id }) { item -> DownloadRow(item, run) }
     }
 }
 

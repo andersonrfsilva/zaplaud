@@ -46,6 +46,21 @@ class MessageForegroundTest {
         controller.stop()
     }
 
+    @Test fun controlPollingSurvivesLongNetworkOutage() = runTest {
+        val store = MemoryStore()
+        store.local = MessageLocalState(control = MessageOperation("control", "queued"))
+        var polls = 0
+        val controller = MessageController({ _, _ ->
+            if (++polls <= 60) throw ApiException(503)
+            "{\"id\":\"control\",\"status\":\"delivered\"}"
+        }, store, this, { _, _ -> true }, {}, {})
+        controller.start(); controller.open(key); controller.state.first { !it.loading }
+        advanceTimeBy(20 * 60_000); runCurrent()
+        assertEquals("delivered", controller.state.value.control?.status)
+        assertEquals(61, polls)
+        controller.stop()
+    }
+
     @Test fun backgroundCancelsOmpCommandPollingWithoutReplayingCommand() = runTest {
         val store = MemoryStore()
         var posts = 0
