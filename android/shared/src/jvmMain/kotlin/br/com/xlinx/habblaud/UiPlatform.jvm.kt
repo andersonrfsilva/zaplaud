@@ -1,13 +1,6 @@
 package br.com.xlinx.habblaud
 
 import androidx.compose.runtime.*
-import java.time.Instant
-import java.time.ZoneId
-import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
-import java.text.DateFormat
-import java.util.Date
-import java.util.Locale
 import java.awt.FileDialog
 import java.awt.Frame
 import br.com.xlinx.habblaud.resources.Res
@@ -42,22 +35,3 @@ actual fun platformTextImeOptions(): androidx.compose.ui.text.input.PlatformImeO
 }
 @Composable actual fun animationsEnabled(): Boolean = LocalDesktopWindow.current?.isWindowFocused != false
 @Composable actual fun appVersion(): String = System.getProperty("zaplaud.version").orEmpty()
-actual fun uiNowMillis(): Long = System.currentTimeMillis()
-actual fun platformEntryTime(at: Long, now: Long): String {
-    val zone = ZoneId.systemDefault()
-    val time = Instant.ofEpochMilli(at).atZone(zone)
-    return time.format(DateTimeFormatter.ofPattern(if (time.toLocalDate() == Instant.ofEpochMilli(now).atZone(zone).toLocalDate()) "HH:mm" else "dd/MM HH:mm"))
-}
-actual fun platformRecentTime(at: Long, now: Long): String {
-    val zone = ZoneId.systemDefault()
-    val time = Instant.ofEpochMilli(at).atZone(zone)
-    val pattern = if (time.year == Instant.ofEpochMilli(now).atZone(zone).year) "dd/MM HH:mm" else "dd/MM/yyyy HH:mm"
-    return time.format(DateTimeFormatter.ofPattern(pattern))
-}
-actual fun platformDeadline(at: Long): String = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, Locale.forLanguageTag("pt-BR")).format(Date(at))
-actual fun retryAfterDeadline(value: String?, now: Long): Long {
-    val maximum = now + 86_400_000L
-    val seconds = value?.toLongOrNull()?.coerceIn(0, 86_400)
-    return if (seconds != null) now + seconds * 1000
-    else runCatching { ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli().coerceIn(now, maximum) }.getOrDefault(now + 60_000)
-}
