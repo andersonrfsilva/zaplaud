@@ -36,6 +36,33 @@ internal class SseFrameLimit(private val maximum: Int) {
             lineBytes++
         }
     }
+    fun accept(buffer: ByteArray, count: Int) {
+        var eb = eventBytes
+        var lb = lineBytes
+        var cr = carriageReturn
+        val max = maximum
+        var i = 0
+        while (i < count) {
+            val value = buffer[i].toInt() and 255
+            i++
+            if (cr && value == 10) { cr = false; continue }
+            cr = false
+            if (value == 13 || value == 10) {
+                if (lb == 0) eb = 0
+                lb = 0
+                cr = value == 13
+            } else {
+                if (++eb > max) {
+                    eventBytes = eb; lineBytes = lb; carriageReturn = cr
+                    throw SseLimitException()
+                }
+                lb++
+            }
+        }
+        eventBytes = eb
+        lineBytes = lb
+        carriageReturn = cr
+    }
 }
 
 @OptIn(InternalAPI::class)
@@ -48,7 +75,7 @@ internal fun HttpClient.installBoundedSse() {
             val output = ByteChannel(autoFlush = true)
             CoroutineScope(context).launch {
                 val limit = SseFrameLimit(ConversationState.MAX_BYTES)
-                val buffer = ByteArray(8192)
+                val buffer = ByteArray(32 * 1024)
                 try {
                     while (true) {
                         val count = try {
@@ -57,7 +84,7 @@ internal fun HttpClient.installBoundedSse() {
                             throw IOException("SSE idle timeout")
                         }
                         if (count < 0) break
-                        for (index in 0 until count) limit.accept(buffer[index])
+                        limit.accept(buffer, count)
                         output.writeFully(buffer, 0, count)
                     }
                     output.close()

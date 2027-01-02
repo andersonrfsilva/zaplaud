@@ -52,8 +52,11 @@ object NetworkDiagnostics {
             backoffMs = backoffMs?.coerceAtLeast(0L),
         )
         events.update { current ->
-            if (current.size < MAX_NETWORK_EVENTS) current + entry
-            else (current + entry).takeLast(MAX_NETWORK_EVENTS)
+            val drop = (current.size + 1 - MAX_NETWORK_EVENTS).coerceAtLeast(0)
+            ArrayList<NetworkEvent>(minOf(current.size + 1, MAX_NETWORK_EVENTS)).apply {
+                for (i in drop until current.size) add(current[i])
+                add(entry)
+            }
         }
     }
 

@@ -3,10 +3,12 @@ package br.com.xlinx.habblaud.data
 import io.ktor.http.Url
 
 object UrlPolicy {
+    private val ORIGIN_PATTERN = Regex("^https?://[^/?#]+/?$", RegexOption.IGNORE_CASE)
+
     /** Origem canônica do servidor; aceita HTTP ou HTTPS em qualquer endereço. */
     fun origin(input: String): String? {
         val text = input.trim()
-        if (!Regex("^https?://[^/?#]+/?$", RegexOption.IGNORE_CASE).matches(text)) return null
+        if (!ORIGIN_PATTERN.matches(text)) return null
         val authority = text.substringAfter("://").removeSuffix("/")
         if ('@' in authority || '%' in authority || authority.any { it.isWhitespace() }) return null
         val explicitPort = if (authority.startsWith("[")) authority.substringAfter(']', "").removePrefix(":")

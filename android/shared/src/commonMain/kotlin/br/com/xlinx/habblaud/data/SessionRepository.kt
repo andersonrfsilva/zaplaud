@@ -6,9 +6,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
-import kotlinx.serialization.json.JsonPrimitive
 
 /** Personagem dono de uma sessão encerrada (omp, ZeroClaw ou Command Code): o único membro do elenco cujo `last` aponta para ela. */
 internal fun castOwner(cast: List<JsonObject>, key: SessionKey): JsonObject? = cast.filter { member ->
@@ -25,16 +27,31 @@ internal fun castOwner(cast: List<JsonObject>, key: SessionKey): JsonObject? = c
 internal fun liveOrClosed(item: SessionItem): SessionItem =
     if (item.status == "offline") item.copy(agentId = null, canMessage = false) else item
 
-internal fun recentIsStale(before: Collection<SessionItem>, now: Collection<SessionItem>, recent: Collection<SessionItem>): Boolean =
-    before.any { previous -> now.none { it.key == previous.key } && recent.none { it.key == previous.key } }
+internal fun recentIsStale(before: Collection<SessionItem>, now: Collection<SessionItem>, recent: Collection<SessionItem>): Boolean {
+    if (before.isEmpty()) return false
+    val present = HashSet<SessionKey>(now.size + recent.size)
+    for (item in now) present.add(item.key)
+    for (item in recent) present.add(item.key)
+    return before.any { it.key !in present }
+}
+
+private fun JsonObject.longValue(name: String): Long? {
+    val p = this[name] as? JsonPrimitive ?: return null
+    return p.longOrNull ?: p.contentOrNull?.toLongOrNull()
+}
+
+private fun JsonObject.doubleValue(name: String): Double? {
+    val p = this[name] as? JsonPrimitive ?: return null
+    return p.doubleOrNull ?: p.contentOrNull?.toDoubleOrNull()
+}
 
 private fun parseStats(agent: JsonObject): SessionStats? {
     val stats = agent["stats"] as? JsonObject ?: return null
-    fun count(name: String): Long? = stats.string(name)?.toLongOrNull()?.takeIf { it >= 0 }
+    fun count(name: String): Long? = stats.longValue(name)?.takeIf { it >= 0 }
     return SessionStats(
         tokensIn = count("tokensIn"),
         tokensOut = count("tokensOut"),
-        costUSD = stats.string("costUSD")?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 },
+        costUSD = stats.doubleValue("costUSD")?.takeIf { it.isFinite() && it >= 0.0 },
         toolCalls = count("toolCalls"),
         linesAdded = count("linesAdded"),
         linesRemoved = count("linesRemoved"),
@@ -43,10 +60,10 @@ private fun parseStats(agent: JsonObject): SessionStats? {
 }
 
 private fun JsonObject.startedAt(serverTime: Long): Long? =
-    string("startedAt")?.toLongOrNull()?.takeIf { it > 0 }?.let { localTime(it, serverTime) }
+    longValue("startedAt")?.takeIf { it > 0 }?.let { localTime(it, serverTime) }
 
-private fun JsonObject?.contextTokens(): Long? = this?.string("tokens")?.toLongOrNull()?.takeIf { it >= 0 }
-private fun JsonObject?.contextWindow(): Long? = this?.string("window")?.toLongOrNull()?.takeIf { it > 0 }
+private fun JsonObject?.contextTokens(): Long? = this?.longValue("tokens")?.takeIf { it >= 0 }
+private fun JsonObject?.contextWindow(): Long? = this?.longValue("window")?.takeIf { it > 0 }
 
 private fun JsonObject.parseContextParts(tokens: Long?): ContextParts? {
     val parts = this["parts"] as? JsonObject ?: return null
@@ -215,6 +232,19 @@ class SessionRepository(private val api: HabblaudApi) {
     private fun mergeSessions(data: RepoData): List<SessionItem> {
         val live = data.open.associateBy { it.key }
         val historical = data.recent.associateBy { it.key }
+        // Pré-indexa elenco por sessionId para evitar varredura O(elenco × recentes) a cada snapshot.
+        val castBySession = if (data.cast.isEmpty() || data.recent.isEmpty()) emptyMap() else {
+            val index = HashMap<String, MutableList<JsonObject>>(data.cast.size)
+            for (member in data.cast) {
+                val last = member["last"] as? JsonObject ?: continue
+                for (value in last.values) {
+                    val sid = (value as? JsonPrimitive)?.contentOrNull ?: value.toString().trim('"')
+                    val list = index.getOrPut(sid) { mutableListOf() }
+                    if (list.lastOrNull() !== member) list.add(member)
+                }
+            }
+            index
+        }
         return data.open.map { item ->
             val previous = historical[item.key]
             val closed = item.agentId == null
@@ -227,7 +257,8 @@ class SessionRepository(private val api: HabblaudApi) {
                 transcriptSize = if (closed) previous?.transcriptSize ?: item.transcriptSize else item.transcriptSize,
             )
         } + data.recent.filterNot { live.containsKey(it.key) }.map { item ->
-            val match = castOwner(data.cast, item.key)
+            val candidates = castBySession[item.key.sessionId]
+            val match = if (candidates == null) null else castOwner(candidates, item.key)
             item.copy(agentId = null, avatar = match?.let(::parseAvatar), cast = match?.string("id"), characterName = match?.string("name"))
         }
     }

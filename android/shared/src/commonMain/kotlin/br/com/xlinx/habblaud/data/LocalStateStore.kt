@@ -53,6 +53,43 @@ internal fun readingIndex(ids: List<String>, position: ReadingPosition): Int? =
     else ids.indexOf(position.entryId).takeIf { it >= 0 }
 
 internal const val CACHED_SESSIONS_LIMIT = 200
+internal const val CONVERSATION_CACHE_MAX_BYTES = 64L * 1024 * 1024
+internal const val CONVERSATION_CACHE_TRIM_INTERVAL = 20
+
+private const val HEX_DIGITS = "0123456789abcdef"
+
+internal fun bytesToHex(bytes: ByteArray): String {
+    val chars = CharArray(bytes.size * 2)
+    for (i in bytes.indices) {
+        val v = bytes[i].toInt() and 0xFF
+        chars[i * 2] = HEX_DIGITS[v ushr 4]
+        chars[i * 2 + 1] = HEX_DIGITS[v and 0x0F]
+    }
+    return chars.concatToString()
+}
+
+private object SeenIdCache {
+    private const val MAX_ENTRIES = 2048
+    private val lock = SessionLock()
+    private val cache = linkedMapOf<SessionKey, String>()
+    fun getOrPut(key: SessionKey, compute: (SessionKey) -> String): String {
+        lock.lock()
+        try {
+            cache[key]?.let { return it }
+        } finally { lock.unlock() }
+        val computed = compute(key)
+        lock.lock()
+        try {
+            cache[key]?.let { return it }
+            if (cache.size >= MAX_ENTRIES) cache.remove(cache.keys.first())
+            cache[key] = computed
+            return computed
+        } finally { lock.unlock() }
+    }
+}
+
+internal fun cachedSeenId(key: SessionKey, compute: (SessionKey) -> String): String =
+    SeenIdCache.getOrPut(key, compute)
 
 data class CachedSessionSummary(
     val key: SessionKey,

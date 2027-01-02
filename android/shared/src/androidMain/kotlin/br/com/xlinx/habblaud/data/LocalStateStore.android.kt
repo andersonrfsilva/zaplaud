@@ -11,12 +11,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.put
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -27,9 +21,6 @@ private val Context.rateState by preferencesDataStore(name = "login_rate")
 private val Context.appSettings by preferencesDataStore(name = "settings")
 private val modelShortcutKeys = MODEL_SHORTCUT_SLOTS.map { stringPreferencesKey("model_shortcut_$it") }
 
-private const val CONVERSATION_CACHE_MAX_BYTES = 64L * 1024 * 1024
-private const val CONVERSATION_CACHE_TRIM_INTERVAL = 20
-
 private class ConversationCoordinator {
     val lock = kotlinx.coroutines.sync.Mutex()
     val epochs = mutableMapOf<String, Long>()
@@ -39,9 +30,9 @@ private class ConversationCoordinator {
     val written = mutableMapOf<SessionKey, Long>()
 }
 private val conversationCoordinators = mutableMapOf<String, ConversationCoordinator>()
-private fun digest(value: String) = java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
+private fun digest(value: String): String = bytesToHex(java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray()))
 private fun tag(origin: String) = digest(origin).take(16)
-private fun hashed(prefix: String, key: SessionKey) = stringPreferencesKey(prefix + if (prefix.isEmpty()) digest(key.serialize()) else tag(key.origin) + "_" + digest(key.serialize()))
+private fun hashed(prefix: String, key: SessionKey) = stringPreferencesKey(prefix + if (prefix.isEmpty()) cachedSeenId(key) { digest(it.serialize()) } else tag(key.origin) + "_" + cachedSeenId(key) { digest(it.serialize()) })
 private fun messageKey(key: SessionKey) = hashed("message_", key)
 private fun decodeMessage(value: String?): MessageLocalState {
     if (value == null) return MessageLocalState()
@@ -50,7 +41,7 @@ private fun decodeMessage(value: String?): MessageLocalState {
         runCatching { array.getJSONObject(i).let { Attachment(it.getString("uri"), it.getString("name"), it.getString("mime"), if (it.isNull("size")) null else it.getLong("size"), it.optBoolean("persistent")) } }.getOrNull()
     } } ?: emptyList()
     val draft = MessageDraft(json.optString("text", ""), json.optLong("revision", 0), attachments)
-    val op = json.optJSONObject("operation")?.let { MessageOperation(it.optString("id").ifEmpty { null }, it.optString("status", "unknown"), it.optLong("revision", 0)) }
+    val op = json.optJSONObject("operation")?.let { MessageOperation(it.optString("id").ifEmpty { null }, it.optString("status", "unknown"), it.optLong("revision", 0), it.optString("error").ifEmpty { null }) }
     val control = json.optJSONObject("control")?.let { MessageOperation(it.optString("id").ifEmpty { null }, it.optString("status", "unknown"), it.optLong("revision", 0), it.optString("error").ifEmpty { null }) }
     return MessageLocalState(draft, op, control)
 }
@@ -59,7 +50,7 @@ private fun encodeMessage(state: MessageLocalState): String {
     json.put("attachments", org.json.JSONArray().also { array -> state.draft.attachments.forEach { attachment ->
         array.put(org.json.JSONObject().put("uri", attachment.uri).put("name", attachment.name).put("mime", attachment.mime).put("size", attachment.size ?: org.json.JSONObject.NULL).put("persistent", attachment.persistent))
     } })
-    state.operation?.let { json.put("operation", org.json.JSONObject().put("id", it.id).put("status", it.status).put("revision", it.revision)) }
+    state.operation?.let { json.put("operation", org.json.JSONObject().put("id", it.id).put("status", it.status).put("revision", it.revision).put("error", it.error)) }
     state.control?.let { json.put("control", org.json.JSONObject().put("id", it.id).put("status", it.status).put("revision", it.revision).put("error", it.error)) }
     return json.toString()
 }
@@ -73,7 +64,12 @@ actual class LocalStateStore(private val context: Context) : MessageStore {
     private val serversKey = stringPreferencesKey("servers")
     private fun serverList(data: androidx.datastore.preferences.core.Preferences): List<String> =
         data[serversKey]?.let { value -> org.json.JSONArray(value).let { array -> (0 until array.length()).map { array.getString(it) } } }.orEmpty()
-    private suspend fun migrateServers() = coordinator.lock.withLock { migrateServersLocked() }
+    private suspend fun migrateServers() {
+        // Caminho rápido sem trava: DataStore já serve o estado em memória via StateFlow.
+        val current = context.localState.data.first()
+        if (current[originKey] == null || current[serversKey] != null) return
+        coordinator.lock.withLock { migrateServersLocked() }
+    }
     private suspend fun migrateServersLocked() {
         val previous = context.localState.data.first()
         val origin = previous[originKey] ?: return
@@ -181,17 +177,12 @@ actual class LocalStateStore(private val context: Context) : MessageStore {
         migrateServersLocked()
         val data = context.localState.data.first()
         if (origin !in serverList(data)) return@withLock
-        val prefix = "marks_${tag(origin)}_"
-        val marks = data.asMap().entries.mapNotNull { (key, value) ->
-            if (!key.name.startsWith(prefix) || value !is String) null
-            else runCatching { key.name.removePrefix(prefix) to decodeSessionMarks(wireJson.parseToJsonElement(value)) }.getOrNull()
-        }.toMap()
         withContext(Dispatchers.IO) {
             runCatching {
                 val file = sessionsFile(origin, data[cacheGenerationKey])
                 file.parentFile!!.mkdirs()
                 val tmp = java.io.File(file.parentFile, "${file.name}.tmp")
-                tmp.writeText(encodeCachedSessions(origin, sessions, marks, ::seenId))
+                tmp.writeText(encodeCachedSessions(origin, sessions))
                 check(tmp.renameTo(file))
             }
         }
@@ -277,7 +268,7 @@ actual class LocalStateStore(private val context: Context) : MessageStore {
         val prefix = "marks_${tag(origin)}_"
         return context.localState.data.first().asMap().entries.mapNotNull { (key, value) ->
             if (!key.name.startsWith(prefix) || value !is String) null
-            else key.name.removePrefix(prefix) to decodeSessionMarks(wireJson.parseToJsonElement(value))
+            else runCatching { key.name.removePrefix(prefix) to decodeSessionMarks(wireJson.parseToJsonElement(value)) }.getOrNull()
         }.toMap()
     }
 
@@ -293,13 +284,13 @@ actual class LocalStateStore(private val context: Context) : MessageStore {
     private fun skillHistoryKey(key: SkillAccount) = stringPreferencesKey("skills_${tag(key.origin)}_${tag(key.account)}")
 
     internal actual suspend fun skillHistory(key: SkillAccount): SkillHistory =
-        decodeSkillHistory(context.localState.data.first()[skillHistoryKey(key)]?.let(wireJson::parseToJsonElement))
+        decodeSkillHistory(context.localState.data.first()[skillHistoryKey(key)]?.let { runCatching { wireJson.parseToJsonElement(it) }.getOrNull() })
 
     internal actual suspend fun updateSkillHistory(key: SkillAccount, epoch: Long, update: (SkillHistory) -> SkillHistory) {
         val name = skillHistoryKey(key)
         context.localState.edit { data ->
             if (key.origin !in serverList(data) || conversationEpoch(key.origin) != epoch) return@edit
-            val next = update(decodeSkillHistory(data[name]?.let(wireJson::parseToJsonElement)))
+            val next = update(decodeSkillHistory(data[name]?.let { runCatching { wireJson.parseToJsonElement(it) }.getOrNull() }))
             data[name] = encodeSkillHistory(next).toString()
         }
     }
@@ -315,7 +306,10 @@ actual class LocalStateStore(private val context: Context) : MessageStore {
                         data.remove(stringPreferencesKey(key.name))
                     }
                 }
-                data[sessionKey]?.let { if (SessionKey.deserialize(it).origin == origin) data.remove(sessionKey) }
+                data[sessionKey]?.let {
+                    val lastOrigin = runCatching { SessionKey.deserialize(it).origin }.getOrNull()
+                    if (lastOrigin == null || lastOrigin == origin) data.remove(sessionKey)
+                }
             }
             synchronized(coordinator) { coordinator.epochs[origin] = (coordinator.epochs[origin] ?: 0L) + 1 }
             coordinator.written.keys.removeAll { it.origin == origin }
@@ -406,7 +400,7 @@ actual class LocalStateStore(private val context: Context) : MessageStore {
     // Até quando cada conversa foi lida (relógio do servidor), para o balão de não lidas da tela principal. Fica em
     // local_state: pertence ao servidor atual e some ao sair da conta. Chave = hash da sessão.
     private fun seenKey(origin: String) = stringPreferencesKey("seen_replies_" + tag(origin))
-    actual fun seenId(key: SessionKey): String = hashed("", key).name
+    actual fun seenId(key: SessionKey): String = cachedSeenId(key) { digest(it.serialize()) }
     actual suspend fun seenReplies(origin: String): Map<String, Long> {
         migrateServers()
         return context.localState.data.first()[seenKey(origin)]?.let { value ->

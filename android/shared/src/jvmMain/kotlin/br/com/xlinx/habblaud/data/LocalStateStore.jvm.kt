@@ -16,7 +16,7 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.locks.ReentrantLock
 
-internal fun storageHash(value: String): String = MessageDigest.getInstance("SHA-256").digest(value.encodeToByteArray()).joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+internal fun storageHash(value: String): String = bytesToHex(MessageDigest.getInstance("SHA-256").digest(value.encodeToByteArray()))
 internal val privateDirectory: String get() = dataDir.toString()
 internal fun protectedWrite(path: String, text: String) {
     val target = Path.of(path)
@@ -41,6 +41,11 @@ private object StateDisk {
     var sequence = 0L
     var sessionWritten = 0L
     val written = mutableMapOf<SessionKey, Long>()
+    var writesSinceTrim = 0
+    private var cachedFile: Path? = null
+    private var cachedMtime: Long = -1L
+    private var cachedSize: Long = -1L
+    private var cachedData: Map<String, JsonElement>? = null
     val settings get() = settingsNode
     val theme = MutableStateFlow(settings.get("theme", null) ?: "system")
     val fontScale = MutableStateFlow(settings.getFloat("font_scale", 1f).takeIf { it in FONT_SCALES } ?: 1f)
@@ -52,8 +57,48 @@ private object StateDisk {
         settings.getBoolean("notify_done", true),
         settings.getBoolean("notify_min_turn", true),
     ))
-    fun read(): MutableMap<String, JsonElement> = privateRead("$privateDirectory/local_state.json")?.let { wireJson.parseToJsonElement(it).jsonObject.toMutableMap() } ?: mutableMapOf()
-    fun save(data: Map<String, JsonElement>) = protectedWrite("$privateDirectory/local_state.json", JsonObject(data).toString())
+    fun read(): MutableMap<String, JsonElement> {
+        val file = dataDir.resolve("local_state.json")
+        if (!Files.exists(file)) {
+            cachedFile = file; cachedMtime = -1L; cachedSize = -1L; cachedData = null
+            return mutableMapOf()
+        }
+        val mtime = Files.getLastModifiedTime(file).toMillis()
+        val size = Files.size(file)
+        if (file == cachedFile && mtime == cachedMtime && size == cachedSize) {
+            cachedData?.let { return it.toMutableMap() }
+        }
+        val parsed = wireJson.parseToJsonElement(Files.readString(file)).jsonObject
+        cachedFile = file; cachedMtime = mtime; cachedSize = size; cachedData = parsed
+        return parsed.toMutableMap()
+    }
+    fun save(data: Map<String, JsonElement>) {
+        val file = dataDir.resolve("local_state.json")
+        try {
+            protectedWrite(file.toString(), JsonObject(data).toString())
+            cachedFile = file
+            cachedMtime = Files.getLastModifiedTime(file).toMillis()
+            cachedSize = Files.size(file)
+            cachedData = data.toMap()
+        } catch (e: Throwable) {
+            cachedData = null
+            throw e
+        }
+    }
+    fun trimConversationCache(keepPath: Path) {
+        val files = Files.list(dataDir).use { stream ->
+            stream.filter { it.fileName.toString().startsWith("conversation-") && it.fileName.toString().endsWith(".json") }
+                .map { path -> Triple(path, Files.size(path), Files.getLastModifiedTime(path).toMillis()) }
+                .toList()
+        }
+        var total = files.sumOf { it.second }
+        if (total <= CONVERSATION_CACHE_MAX_BYTES) return
+        for ((path, size, _) in files.sortedBy { it.third }) {
+            if (total <= CONVERSATION_CACHE_MAX_BYTES) break
+            if (path == keepPath) continue
+            if (Files.deleteIfExists(path)) total -= size
+        }
+    }
     fun ensureInitialized() = Unit
 }
 private suspend fun <T> withDiskLock(block: () -> T): T = StateDisk.lock.withLock {
@@ -96,7 +141,7 @@ actual class LocalStateStore actual constructor() : MessageStore {
     }
     private suspend fun <T> read(block: (MutableMap<String, JsonElement>) -> T): T = withDiskLock { block(readState()) }
     private suspend fun change(block: (MutableMap<String, JsonElement>) -> Unit) = withDiskLock { val data = readState(); block(data); StateDisk.save(data) }
-    private fun hash(prefix: String, key: SessionKey) = prefix + tag(key.origin) + "_" + storageHash(key.serialize())
+    private fun hash(prefix: String, key: SessionKey) = prefix + tag(key.origin) + "_" + seenId(key)
     actual suspend fun usesAttachment(uri: String): Boolean = read { data -> data.filterKeys { it.startsWith("message_") }.values.any { messageDecode(it).draft.attachments.any { a -> a.uri == uri } } }
     actual override suspend fun message(key: SessionKey): MessageLocalState = read { messageDecode(it[hash("message_", key)]) }
     actual override suspend fun updateMessage(key: SessionKey, update: (MessageLocalState) -> MessageLocalState): MessageLocalState {
@@ -114,7 +159,7 @@ actual class LocalStateStore actual constructor() : MessageStore {
     }
     internal actual fun conversationEpoch(origin: String): Long = StateDisk.synchronizedEpoch { StateDisk.epochs.getOrPut(origin) { 0L } }
     internal actual fun conversationWrite(origin: String, epoch: Long): ConversationWrite = StateDisk.synchronizedEpoch { ConversationWrite(origin, epoch, ++StateDisk.sequence) }
-    private fun conversationPath(key: SessionKey, data: Map<String, JsonElement>) = "$privateDirectory/conversation-${data.string("conversation_generation")}-${tag(key.origin)}-${storageHash(key.serialize())}.json"
+    private fun conversationPath(key: SessionKey, data: Map<String, JsonElement>) = "$privateDirectory/conversation-${data.string("conversation_generation")}-${tag(key.origin)}-${seenId(key)}.json"
     private fun sessionsPath(origin: String, data: Map<String, JsonElement>) = "$privateDirectory/sessions-${data.string("conversation_generation")}-${tag(origin)}.json"
     actual suspend fun cachedSessions(origin: String): List<SessionItem> = read { data ->
         if (origin !in origins(data)) emptyList()
@@ -124,9 +169,7 @@ actual class LocalStateStore actual constructor() : MessageStore {
     actual suspend fun setCachedSessions(origin: String, sessions: List<SessionItem>) = withDiskLock {
         val data = readState()
         if (origin !in origins(data)) return@withDiskLock
-        val prefix = "marks_${tag(origin)}_"
-        val marks = data.filterKeys { it.startsWith(prefix) }.mapKeys { it.key.removePrefix(prefix) }.mapValues { decodeSessionMarks(it.value) }
-        runCatching { protectedWrite(sessionsPath(origin, data), encodeCachedSessions(origin, sessions, marks, ::seenId)) }
+        runCatching { protectedWrite(sessionsPath(origin, data), encodeCachedSessions(origin, sessions)) }
         Unit
     }
     actual suspend fun conversation(key: SessionKey): CachedConversation? = read { if (key.origin !in origins(it)) null else privateRead(conversationPath(key, it))?.let { text -> runCatching { decodeConversation(text) }.getOrNull() } }
@@ -136,7 +179,12 @@ actual class LocalStateStore actual constructor() : MessageStore {
         try { beforeConversationWrite(); withDiskLock {
             val data = readState()
             if (write.origin != key.origin || write.epoch != conversationEpoch(key.origin) || key.origin !in origins(data) || write.sequence <= (StateDisk.written[key] ?: 0)) return@withDiskLock
-            protectedWrite(conversationPath(key, data), encodeConversation(entries, truncated, summaries, reading)); StateDisk.written[key] = write.sequence
+            val targetPath = conversationPath(key, data)
+            protectedWrite(targetPath, encodeConversation(entries, truncated, summaries, reading)); StateDisk.written[key] = write.sequence
+            if (++StateDisk.writesSinceTrim >= CONVERSATION_CACHE_TRIM_INTERVAL) {
+                StateDisk.writesSinceTrim = 0
+                runCatching { StateDisk.trimConversationCache(Path.of(targetPath)) }
+            }
         } } finally { afterConversationWrite() }
     }
     actual suspend fun retryUntil(origin: String): Long = StateDisk.settings.getLong("retry_" + storageHash(origin), 0)
@@ -258,7 +306,7 @@ actual class LocalStateStore actual constructor() : MessageStore {
         val name = hash("marks_", key)
         if (marks == SessionMarks()) it.remove(name) else it[name] = encodeSessionMarks(marks)
     }
-    actual fun seenId(key: SessionKey): String = storageHash(key.serialize())
+    actual fun seenId(key: SessionKey): String = cachedSeenId(key) { storageHash(it.serialize()) }
     actual suspend fun seenReplies(origin: String): Map<String, Long> = read { (it["seen_replies_${tag(origin)}"] as? JsonObject)?.mapNotNull { (key, value) -> (value as? JsonPrimitive)?.longOrNull?.let { key to it } }?.toMap().orEmpty() }
     actual suspend fun setSeenReplies(origin: String, seen: Map<String, Long>) = change {
         check(origin in origins(it)) { "Connection changed" }

@@ -16,9 +16,9 @@ import platform.CoreCrypto.CC_SHA256
 
 internal fun storageHash(value: String): String {
     val bytes = value.encodeToByteArray()
-    val digest = UByteArray(32)
-    bytes.usePinned { input -> digest.usePinned { output -> CC_SHA256(if (bytes.isEmpty()) null else input.addressOf(0), bytes.size.toUInt(), output.addressOf(0)) } }
-    return digest.joinToString("") { it.toString(16).padStart(2, '0') }
+    val digest = ByteArray(32)
+    bytes.usePinned { input -> digest.usePinned { output -> CC_SHA256(if (bytes.isEmpty()) null else input.addressOf(0), bytes.size.toUInt(), output.addressOf(0).reinterpret()) } }
+    return bytesToHex(digest)
 }
 private val runsOnMac: Boolean = NSProcessInfo.processInfo.let { it.macCatalystApp || it.iOSAppOnMac }
 // No Mac o app segue em primeiro plano com a tela bloqueada (e volta do sleep antes do desbloqueio); com a classe
@@ -79,6 +79,7 @@ private object StateDisk {
     var sequence = 0L
     var sessionWritten = 0L
     val written = mutableMapOf<SessionKey, Long>()
+    var writesSinceTrim = 0
     val settings = NSUserDefaults.standardUserDefaults
     val theme = MutableStateFlow(settings.stringForKey("theme") ?: "system")
     val fontScale = MutableStateFlow(settings.floatForKey("font_scale").takeIf { it in FONT_SCALES } ?: 1f)
@@ -87,6 +88,26 @@ private object StateDisk {
     val modelShortcuts = MutableStateFlow(MODEL_SHORTCUT_SLOTS.map { settings.stringForKey("model_shortcut_$it") })
     fun read(): MutableMap<String, JsonElement> = privateRead("$privateDirectory/local_state.json")?.let { wireJson.parseToJsonElement(it).jsonObject.toMutableMap() } ?: mutableMapOf()
     fun save(data: Map<String, JsonElement>) = protectedWrite("$privateDirectory/local_state.json", JsonObject(data).toString())
+    fun trimConversationCache(keepPath: String) {
+        val fm = NSFileManager.defaultManager
+        val dir = privateDirectory
+        val names = fm.contentsOfDirectoryAtPath(dir, null).orEmpty().filterIsInstance<String>()
+            .filter { it.startsWith("conversation-") && it.endsWith(".json") }
+        val entries = names.mapNotNull { name ->
+            val path = "$dir/$name"
+            val attrs = fm.attributesOfItemAtPath(path, null) ?: return@mapNotNull null
+            val size = (attrs[NSFileSize] as? NSNumber)?.longLongValue ?: 0L
+            val mod = (attrs[NSFileModificationDate] as? NSDate)?.timeIntervalSince1970 ?: 0.0
+            Triple(path, size, mod)
+        }
+        var total = entries.sumOf { it.second }
+        if (total <= CONVERSATION_CACHE_MAX_BYTES) return
+        for ((path, size, _) in entries.sortedBy { it.third }) {
+            if (total <= CONVERSATION_CACHE_MAX_BYTES) break
+            if (path == keepPath) continue
+            if (fm.removeItemAtPath(path, null)) total -= size
+        }
+    }
     init {
         val referenced = read().filterKeys { it.startsWith("message_") }.values
             .flatMap { messageDecode(it).draft.attachments }.mapTo(mutableSetOf()) { it.uri }
@@ -136,7 +157,7 @@ actual class LocalStateStore actual constructor() : MessageStore {
     }
     private suspend fun <T> read(block: (MutableMap<String, JsonElement>) -> T): T = withDiskLock { block(readState()) }
     private suspend fun change(block: (MutableMap<String, JsonElement>) -> Unit) = withDiskLock { val data = readState(); block(data); StateDisk.save(data) }
-    private fun hash(prefix: String, key: SessionKey) = prefix + tag(key.origin) + "_" + storageHash(key.serialize())
+    private fun hash(prefix: String, key: SessionKey) = prefix + tag(key.origin) + "_" + seenId(key)
     actual suspend fun usesAttachment(uri: String): Boolean = read { data -> data.filterKeys { it.startsWith("message_") }.values.any { messageDecode(it).draft.attachments.any { a -> a.uri == uri } } }
     actual override suspend fun message(key: SessionKey): MessageLocalState = read { messageDecode(it[hash("message_", key)]) }
     actual override suspend fun updateMessage(key: SessionKey, update: (MessageLocalState) -> MessageLocalState): MessageLocalState {
@@ -154,7 +175,7 @@ actual class LocalStateStore actual constructor() : MessageStore {
     }
     internal actual fun conversationEpoch(origin: String): Long = StateDisk.synchronizedEpoch { StateDisk.epochs.getOrPut(origin) { 0L } }
     internal actual fun conversationWrite(origin: String, epoch: Long): ConversationWrite = StateDisk.synchronizedEpoch { ConversationWrite(origin, epoch, ++StateDisk.sequence) }
-    private fun conversationPath(key: SessionKey, data: Map<String, JsonElement>) = "$privateDirectory/conversation-${data.string("conversation_generation")}-${tag(key.origin)}-${storageHash(key.serialize())}.json"
+    private fun conversationPath(key: SessionKey, data: Map<String, JsonElement>) = "$privateDirectory/conversation-${data.string("conversation_generation")}-${tag(key.origin)}-${seenId(key)}.json"
     private fun sessionsPath(origin: String, data: Map<String, JsonElement>) = "$privateDirectory/sessions-${data.string("conversation_generation")}-${tag(origin)}.json"
     actual suspend fun cachedSessions(origin: String): List<SessionItem> = read { data ->
         if (origin !in origins(data)) emptyList()
@@ -164,9 +185,7 @@ actual class LocalStateStore actual constructor() : MessageStore {
     actual suspend fun setCachedSessions(origin: String, sessions: List<SessionItem>) = withDiskLock {
         val data = readState()
         if (origin !in origins(data)) return@withDiskLock
-        val prefix = "marks_${tag(origin)}_"
-        val marks = data.filterKeys { it.startsWith(prefix) }.mapKeys { it.key.removePrefix(prefix) }.mapValues { decodeSessionMarks(it.value) }
-        runCatching { protectedWrite(sessionsPath(origin, data), encodeCachedSessions(origin, sessions, marks, ::seenId)) }
+        runCatching { protectedWrite(sessionsPath(origin, data), encodeCachedSessions(origin, sessions)) }
         Unit
     }
     actual suspend fun conversation(key: SessionKey): CachedConversation? = read { if (key.origin !in origins(it)) null else privateRead(conversationPath(key, it))?.let { text -> runCatching { decodeConversation(text) }.getOrNull() } }
@@ -176,7 +195,12 @@ actual class LocalStateStore actual constructor() : MessageStore {
         try { beforeConversationWrite(); withDiskLock {
             val data = readState()
             if (write.origin != key.origin || write.epoch != conversationEpoch(key.origin) || key.origin !in origins(data) || write.sequence <= (StateDisk.written[key] ?: 0)) return@withDiskLock
-            protectedWrite(conversationPath(key, data), encodeConversation(entries, truncated, summaries, reading)); StateDisk.written[key] = write.sequence
+            val targetPath = conversationPath(key, data)
+            protectedWrite(targetPath, encodeConversation(entries, truncated, summaries, reading)); StateDisk.written[key] = write.sequence
+            if (++StateDisk.writesSinceTrim >= CONVERSATION_CACHE_TRIM_INTERVAL) {
+                StateDisk.writesSinceTrim = 0
+                runCatching { StateDisk.trimConversationCache(targetPath) }
+            }
         } } finally { afterConversationWrite() }
     }
     actual suspend fun retryUntil(origin: String): Long = (StateDisk.settings.objectForKey("retry_" + storageHash(origin)) as? NSNumber)?.longLongValue ?: 0
@@ -292,7 +316,7 @@ actual class LocalStateStore actual constructor() : MessageStore {
         val name = hash("marks_", key)
         if (marks == SessionMarks()) it.remove(name) else it[name] = encodeSessionMarks(marks)
     }
-    actual fun seenId(key: SessionKey): String = storageHash(key.serialize())
+    actual fun seenId(key: SessionKey): String = cachedSeenId(key) { storageHash(it.serialize()) }
     actual suspend fun seenReplies(origin: String): Map<String, Long> = read { (it["seen_replies_${tag(origin)}"] as? JsonObject)?.mapNotNull { (key, value) -> (value as? JsonPrimitive)?.longOrNull?.let { key to it } }?.toMap().orEmpty() }
     actual suspend fun setSeenReplies(origin: String, seen: Map<String, Long>) = change {
         check(origin in origins(it)) { "Connection changed" }

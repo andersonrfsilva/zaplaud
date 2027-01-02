@@ -171,12 +171,14 @@ internal fun modelPickerLabel(model: String, byPrice: Boolean, commandCode: Bool
     return if (commandCode && model in nonZdrModels) "$name · $nonZdrLabel" else name
 }
 
+private val OPENAI_O_MODEL = Regex("^o\\d")
+
 /** Família do modelo curto da sessão (`claude-opus-5-5`, `gpt-5.5`, `gemini-3-pro`) para o símbolo junto do avatar. */
 fun modelBrand(model: String?): String? {
     val m = model?.lowercase()?.substringAfterLast('/') ?: return null
     return when {
         m.startsWith("claude") -> "claude"
-        m.startsWith("gpt") || m.startsWith("codex") || Regex("^o\\d").containsMatchIn(m) -> "openai"
+        m.startsWith("gpt") || m.startsWith("codex") || OPENAI_O_MODEL.containsMatchIn(m) -> "openai"
         m.startsWith("gemini") -> "gemini"
         else -> null
     }
@@ -215,9 +217,13 @@ fun roleModelGroups(models: List<String>, keep: String? = null, query: String = 
         }
     }
     // A data não conta como versão: `opus-4-20250514` fica junto de `opus-4`, depois de `opus-4-8`.
-    val key = { m: String -> undated(rawModelName(m)) }
+    val sortKeys = shown.associateWith { m -> ModelSortKey.of(undated(rawModelName(m))) }
     return shown.groupBy(::modelGroupKey).entries.sortedWith { a, b -> a.key.compareTo(b.key, ignoreCase = true) }
-        .map { (provider, list) -> provider to list.sortedWith { a, b -> compareModelNames(key(a), key(b)).takeIf { it != 0 } ?: a.compareTo(b) } }
+        .map { (provider, list) ->
+            provider to list.sortedWith { a, b ->
+                compareModelKeys(sortKeys.getValue(a), sortKeys.getValue(b)).takeIf { it != 0 } ?: a.compareTo(b)
+            }
+        }
 }
 
 internal data class ModelPickerGroup(val provider: String, val latest: List<String>, val older: List<String>)
@@ -290,22 +296,35 @@ private val NAME_PARTS = Regex("[^a-z0-9]+")
 private val SPACES = Regex("\\s+")
 private val HIDDEN_VARIANT = Regex(":(?:batch|free|extended)$")
 
+private class ModelSortKey(val raw: String, val parts: List<String>, val numbers: LongArray) {
+    companion object {
+        fun of(value: String): ModelSortKey {
+            val parts = value.lowercase().split(NAME_PARTS).filter { it.isNotEmpty() }
+            val numbers = LongArray(parts.size) { parts[it].toLongOrNull() ?: Long.MIN_VALUE }
+            return ModelSortKey(value, parts, numbers)
+        }
+    }
+}
+
 /** Partes alfanuméricas em ordem; texto em ordem alfabética, número do maior para o menor (`opus-5-5` antes de `opus-4-8`). */
-private fun compareModelNames(a: String, b: String): Int {
-    val x = a.lowercase().split(NAME_PARTS).filter { it.isNotEmpty() }
-    val y = b.lowercase().split(NAME_PARTS).filter { it.isNotEmpty() }
+private fun compareModelKeys(a: ModelSortKey, b: ModelSortKey): Int {
+    val x = a.parts
+    val y = b.parts
     for (i in 0 until minOf(x.size, y.size)) {
-        val p = x[i].toLongOrNull(); val q = y[i].toLongOrNull()
+        val p = a.numbers[i]
+        val q = b.numbers[i]
+        val pNum = p != Long.MIN_VALUE
+        val qNum = q != Long.MIN_VALUE
         val c = when {
-            p != null && q != null -> q.compareTo(p)
-            p != null -> -1
-            q != null -> 1
+            pNum && qNum -> q.compareTo(p)
+            pNum -> -1
+            qNum -> 1
             else -> x[i].compareTo(y[i])
         }
         if (c != 0) return c
     }
     // Um continua o outro: versão a mais (`5` › `5-5`) vem antes; sufixo de variante (`flash` › `flash-lite`) vem depois.
-    if (x.size == y.size) return a.compareTo(b)
-    val longerFirst = (if (x.size > y.size) x[y.size] else y[x.size]).toLongOrNull() != null
+    if (x.size == y.size) return a.raw.compareTo(b.raw)
+    val longerFirst = (if (x.size > y.size) a.numbers[y.size] else b.numbers[x.size]) != Long.MIN_VALUE
     return if ((x.size > y.size) == longerFirst) -1 else 1
 }

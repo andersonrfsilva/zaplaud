@@ -22,7 +22,38 @@ internal expect fun decomposeSearchText(text: String): String
 
 private val combiningMarks = Regex("\\p{M}+")
 
-internal fun normalizeFindText(text: String): String = combiningMarks.replace(decomposeSearchText(text.lowercase()), "")
+// Tabela de normalização para Latin-1 (U+0000..U+00FF): evita NFD + Regex por caractere em português e ASCII.
+private val latin1Normalized: Array<String> by lazy {
+    Array(256) { code ->
+        val c = code.toChar()
+        if (code < 128) c.lowercaseChar().toString()
+        else combiningMarks.replace(decomposeSearchText(c.toString().lowercase()), "")
+    }
+}
+
+internal fun normalizeFindText(text: String): String {
+    var hasNonAscii = false
+    var hasAboveLatin1 = false
+    for (i in 0 until text.length) {
+        val code = text[i].code
+        if (code >= 128) {
+            hasNonAscii = true
+            if (code >= 256) { hasAboveLatin1 = true; break }
+        }
+    }
+    if (!hasNonAscii) return text.lowercase()
+    if (!hasAboveLatin1) {
+        val table = latin1Normalized
+        return buildString(text.length) {
+            for (i in 0 until text.length) {
+                val code = text[i].code
+                if (code < 128) append(if (code in 'A'.code..'Z'.code) (code + 32).toChar() else text[i])
+                else append(table[code])
+            }
+        }
+    }
+    return combiningMarks.replace(decomposeSearchText(text.lowercase()), "")
+}
 internal fun normalizeFindQuery(term: String): String = normalizeFindText(term.trim())
 
 internal class FindBlock(val key: Int, text: String) {
@@ -55,17 +86,46 @@ internal fun conversationMatches(messages: List<List<FindBlock>>, query: String)
 /** Mapeia os índices normalizados de volta ao UTF-16 usado por AnnotatedString. */
 internal fun findRanges(text: String, query: String): List<IntRange> {
     if (query.isEmpty()) return emptyList()
+    var hasNonAscii = false
+    var hasAboveLatin1 = false
+    for (i in 0 until text.length) {
+        val code = text[i].code
+        if (code >= 128) {
+            hasNonAscii = true
+            if (code >= 256) { hasAboveLatin1 = true; break }
+        }
+    }
+    if (!hasNonAscii) {
+        val normalized = text.lowercase()
+        if (query !in normalized) return emptyList()
+        return buildList { normalized.findEach(query) { start, end -> add(start until end) } }
+    }
     val normalized = normalizeFindText(text)
     if (query !in normalized) return emptyList()
     val offsets = IntArray(normalized.length + 1)
+    val table = latin1Normalized
     var raw = 0
     var index = 0
-    while (raw < text.length) {
-        val char = text[raw]
-        val end = raw + if (char.isHighSurrogate() && text.getOrNull(raw + 1)?.isLowSurrogate() == true) 2 else 1
-        val size = if (char.code < 128) 1 else normalizeFindText(text.substring(raw, end)).length
-        repeat(size) { offsets[index++] = raw }
-        raw = end
+    if (!hasAboveLatin1) {
+        while (raw < text.length) {
+            val code = text[raw].code
+            val size = if (code < 128) 1 else table[code].length
+            repeat(size) { offsets[index++] = raw }
+            raw++
+        }
+    } else {
+        while (raw < text.length) {
+            val char = text[raw]
+            val code = char.code
+            val end = raw + if (char.isHighSurrogate() && text.getOrNull(raw + 1)?.isLowSurrogate() == true) 2 else 1
+            val size = when {
+                code < 128 -> 1
+                code < 256 -> table[code].length
+                else -> combiningMarks.replace(decomposeSearchText(text.substring(raw, end).lowercase()), "").length
+            }
+            repeat(size) { offsets[index++] = raw }
+            raw = end
+        }
     }
     offsets[index] = text.length
     return buildList {

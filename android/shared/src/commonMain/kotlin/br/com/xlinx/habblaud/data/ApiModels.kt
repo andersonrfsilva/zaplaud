@@ -100,8 +100,37 @@ fun subSession(parent: SessionItem, sub: SubAgent): SessionItem = SessionItem(
     contextParts = sub.contextParts,
 )
 
+private fun utf8ByteLength(text: String?): Int {
+    if (text == null) return 0
+    var count = 0
+    var i = 0
+    val len = text.length
+    while (i < len) {
+        val c = text[i].code
+        when {
+            c < 0x80 -> count += 1
+            c < 0x800 -> count += 2
+            c in 0xD800..0xDBFF && i + 1 < len && text[i + 1].code in 0xDC00..0xDFFF -> {
+                count += 4
+                i++
+            }
+            else -> count += 3
+        }
+        i++
+    }
+    return count
+}
+
 data class TerminalEntry(val id: String, val kind: String, val text: String, val title: String? = null, val toolUseId: String? = null, val truncated: Boolean = false, val at: Long? = null, val streamId: String? = null, val error: Boolean = false) {
-    val bytes: Int get() = (id + kind + text + (title ?: "") + (toolUseId ?: "")).encodeToByteArray().size
+    @kotlin.concurrent.Volatile
+    private var cachedBytes: Int = -1
+    val bytes: Int get() {
+        val cached = cachedBytes
+        if (cached >= 0) return cached
+        val computed = utf8ByteLength(id) + utf8ByteLength(kind) + utf8ByteLength(text) + utf8ByteLength(title) + utf8ByteLength(toolUseId)
+        cachedBytes = computed
+        return computed
+    }
     companion object {
         fun parse(o: JsonObject): TerminalEntry? {
             val id = o.string("id") ?: return null
@@ -121,7 +150,7 @@ data class TerminalEntry(val id: String, val kind: String, val text: String, val
 }
 
 class ConversationState {
-    private val entries = ArrayList<TerminalEntry>()
+    private val entries = ArrayDeque<TerminalEntry>()
     private val ids = HashSet<String>()
     private var bytes = 0
     var truncated = false; private set
@@ -129,19 +158,32 @@ class ConversationState {
     /** Cópia: a tela memoriza pelas entradas publicadas; a lista viva nunca mudaria de identidade e o cache ficaria velho. */
     fun snapshot(): List<TerminalEntry> = entries.toList()
     internal fun resumeAnchor(): TerminalEntry? = entries.lastOrNull { it.at != null }
-    fun init(items: List<TerminalEntry>, truncated: Boolean) {
-        require(items.sumOf { it.bytes.toLong() } <= MAX_BYTES && items.all { it.bytes <= MAX_BYTES }) { "event-too-large" }
-        entries.clear(); ids.clear(); bytes = 0; reduced = false; this.truncated = truncated; append(items)
+    private fun validate(items: List<TerminalEntry>) {
+        var total = 0L
+        for (item in items) {
+            val size = item.bytes
+            if (size > MAX_BYTES) throw IllegalArgumentException("event-too-large")
+            total += size
+            if (total > MAX_BYTES) throw IllegalArgumentException("event-too-large")
+        }
     }
-    fun append(items: List<TerminalEntry>) {
-        require(items.sumOf { it.bytes.toLong() } <= MAX_BYTES && items.all { it.bytes <= MAX_BYTES }) { "event-too-large" }
+    private fun addValidated(items: List<TerminalEntry>) {
         for (item in items) {
             if (!ids.add(item.id)) continue
-            entries.add(item); bytes += item.bytes
+            entries.addLast(item); bytes += item.bytes
             while (entries.size > 1000 || bytes > MAX_BYTES) {
-                val removed = entries.removeAt(0); ids.remove(removed.id); bytes -= removed.bytes; reduced = true
+                val removed = entries.removeFirst(); ids.remove(removed.id); bytes -= removed.bytes; reduced = true
             }
         }
+    }
+    fun init(items: List<TerminalEntry>, truncated: Boolean) {
+        validate(items)
+        entries.clear(); ids.clear(); bytes = 0; reduced = false; this.truncated = truncated
+        addValidated(items)
+    }
+    fun append(items: List<TerminalEntry>) {
+        validate(items)
+        addValidated(items)
     }
     companion object { const val MAX_BYTES = 8 * 1024 * 1024 }
 }
