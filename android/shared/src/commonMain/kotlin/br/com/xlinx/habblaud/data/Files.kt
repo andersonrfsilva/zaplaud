@@ -80,10 +80,8 @@ suspend fun HabblaudApi.deliveries(key: SessionKey? = null): List<Delivery> =
     }
 
 internal suspend fun readDeliveries(response: HttpResponse): List<Delivery> {
-    if ((response.contentLength() ?: 0) > DELIVERIES_MAX_BYTES) throw IOException("Resposta grande demais")
-    val body = response.bodyAsChannel().readBuffer(DELIVERIES_MAX_BYTES + 1L)
-    if (body.size > DELIVERIES_MAX_BYTES) throw IOException("Resposta grande demais")
-    val text = body.readByteArray().decodeToString()
+    val bytes = response.readBoundedBytes(DELIVERIES_MAX_BYTES) ?: throw IOException("Resposta grande demais")
+    val text = bytes.decodeToString()
     if (!response.status.isSuccess()) throw apiError(response.status.value, response.headers[HttpHeaders.RetryAfter], text)
     return parseDeliveries(text)
 }
@@ -196,22 +194,7 @@ internal suspend fun remoteImageBytes(url: String): ByteArray? = try {
 }
 
 private suspend fun boundedImageBytes(response: HttpResponse): ByteArray? {
-    val length = response.contentLength()
-    if (!response.status.isSuccess() || (length ?: 0) > IMAGE_MAX_BYTES) return null
-    val channel = response.bodyAsChannel()
-    var bytes = ByteArray(length?.takeIf { it > 0 }?.toInt() ?: 64 * 1024)
-    var count = 0
-    while (true) {
-        currentCoroutineContext().ensureActive()
-        if (!channel.awaitContent(1)) {
-            channel.closedCause?.let { throw it }
-            break
-        }
-        if (count == IMAGE_MAX_BYTES) return null
-        if (count == bytes.size) bytes = bytes.copyOf((bytes.size * 2).coerceAtMost(IMAGE_MAX_BYTES))
-        val read = channel.readAvailable(bytes, count, bytes.size - count)
-        if (read < 0) break
-        count += read
-    }
-    return if (count == 0) null else if (count == bytes.size) bytes else bytes.copyOf(count)
+    if (!response.status.isSuccess()) return null
+    val bytes = response.readBoundedBytes(IMAGE_MAX_BYTES) ?: return null
+    return bytes.takeIf { it.isNotEmpty() }
 }

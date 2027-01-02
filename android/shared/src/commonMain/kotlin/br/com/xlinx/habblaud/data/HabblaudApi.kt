@@ -26,43 +26,80 @@ internal const val MERMAID_SVG_MAX_BYTES = 2 * 1024 * 1024
 private const val MERMAID_CACHE_MAX_BYTES = 16 * 1024 * 1024
 internal val backgroundDownload = AttributeKey<Unit>("habblaud-background-download")
 
-// Acessado na thread da interface; as instâncias da API não compartilham entradas.
+// Thread-safe: acessado na thread da interface e limpo em HabblaudApi.close().
 internal class MermaidSvgCache {
+    private val lock = SessionLock()
     private val entries = mutableMapOf<Pair<HabblaudApi, String>, ByteArray>()
     private var sizeBytes = 0
 
-    operator fun get(key: Pair<HabblaudApi, String>): ByteArray? =
-        entries.remove(key)?.also { entries[key] = it }
+    operator fun get(key: Pair<HabblaudApi, String>): ByteArray? {
+        lock.lock()
+        try { return entries.remove(key)?.also { entries[key] = it } } finally { lock.unlock() }
+    }
 
     operator fun set(key: Pair<HabblaudApi, String>, svg: ByteArray) {
         if (svg.size > MERMAID_CACHE_MAX_BYTES) return
-        remove(key)
-        while (sizeBytes + svg.size > MERMAID_CACHE_MAX_BYTES) remove(entries.keys.first())
-        entries[key] = svg
-        sizeBytes += svg.size
+        lock.lock()
+        try {
+            removeLocked(key)
+            while (sizeBytes + svg.size > MERMAID_CACHE_MAX_BYTES) removeLocked(entries.keys.first())
+            entries[key] = svg
+            sizeBytes += svg.size
+        } finally { lock.unlock() }
     }
 
     fun remove(key: Pair<HabblaudApi, String>, svg: ByteArray) {
-        if (entries[key] === svg) remove(key)
+        lock.lock()
+        try { if (entries[key] === svg) removeLocked(key) } finally { lock.unlock() }
     }
 
-    private fun remove(key: Pair<HabblaudApi, String>) {
+    fun evict(api: HabblaudApi) {
+        lock.lock()
+        try {
+            val toRemove = entries.keys.filter { it.first === api }
+            for (key in toRemove) removeLocked(key)
+        } finally { lock.unlock() }
+    }
+
+    private fun removeLocked(key: Pair<HabblaudApi, String>) {
         entries.remove(key)?.let { sizeBytes -= it.size }
     }
+}
+
+internal suspend fun HttpResponse.readBoundedBytes(maxBytes: Int): ByteArray? {
+    if ((contentLength() ?: 0) > maxBytes) return null
+    val body = bodyAsChannel().readBuffer(maxBytes + 1L)
+    return if (body.size > maxBytes) null else body.readByteArray()
 }
 
 internal suspend fun mermaidResponseBytes(response: HttpResponse): ByteArray? {
     if (!response.status.isSuccess()) return null
     if (response.contentType()?.withoutParameters() != ContentType.Image.SVG) return null
-    if ((response.contentLength() ?: 0) > MERMAID_SVG_MAX_BYTES) return null
-    val body = response.bodyAsChannel().readBuffer(MERMAID_SVG_MAX_BYTES + 1L)
-    return if (body.size > MERMAID_SVG_MAX_BYTES) null else body.readByteArray()
+    return response.readBoundedBytes(MERMAID_SVG_MAX_BYTES)
 }
 
 /** `detail` = o texto de `error` que o servidor manda no corpo (para mostrar ao usuário), quando houver. */
 class ApiException(val status: Int, val retryAfter: String? = null, val code: String? = null, val attachmentsExpired: Boolean = false, val detail: String? = null) : IOException("HTTP $status")
 class RedirectException : IOException("Redirecionamento recusado")
-internal expect fun httpClient(): HttpClient
+internal expect fun httpClient(sse: Boolean = true): HttpClient
+
+private object ApiCloseHooks {
+    private val lock = SessionLock()
+    private val hooks = mutableListOf<(HabblaudApi) -> Unit>()
+    fun register(hook: (HabblaudApi) -> Unit) {
+        lock.lock()
+        try { hooks.add(hook) } finally { lock.unlock() }
+    }
+    fun notify(api: HabblaudApi) {
+        val snapshot = run {
+            lock.lock()
+            try { hooks.toList() } finally { lock.unlock() }
+        }
+        snapshot.forEach { runCatching { it(api) } }
+    }
+}
+
+internal fun registerApiCloseHook(hook: (HabblaudApi) -> Unit) = ApiCloseHooks.register(hook)
 internal fun parseJsonObject(body: String): JsonObject = try {
     wireJson.parseToJsonElement(body).jsonObject
 } catch (e: SerializationException) {
@@ -106,8 +143,8 @@ class HabblaudApi(val origin: String) : AutoCloseable {
     val attachments = Attachments()
     init { require(UrlPolicy.origin(origin) == origin) }
     val cookies = SessionCookieStore(origin)
-    private val base = httpClient()
-    private val sseBase = httpClient()
+    private val base = httpClient(sse = false)
+    private val sseBase = httpClient(sse = true)
     private val requests = ApiRequests(base)
     private val sseRequests = ApiRequests(sseBase)
     private val cookieGeneration = AttributeKey<Long>("habblaud-cookie-generation")
@@ -152,17 +189,19 @@ class HabblaudApi(val origin: String) : AutoCloseable {
         return body
     }
 
-    suspend fun request(path: String, body: JsonObject? = null): String {
+    suspend fun request(path: String, body: JsonObject? = null, method: HttpMethod? = null): String {
         require(path.startsWith("/api/") && !path.startsWith("//"))
+        val effectiveMethod = method ?: if (body != null) HttpMethod.Post else HttpMethod.Get
         val json = body?.toString()?.encodeToByteArray()
+        val idempotentGet = effectiveMethod == HttpMethod.Get && json == null
         // O servidor fecha conexões paradas há 5 s e o pool do OkHttp ainda as reaproveita: um GET (idempotente) que
-        // falha antes de qualquer resposta tenta uma vez numa conexão nova. POST não repete (poderia duplicar o pedido).
+        // falha antes de qualquer resposta tenta uma vez numa conexão nova. POST/PUT/DELETE não repetem.
         var received = false
         suspend fun attempt(): String = base.prepareRequest(origin + path) {
             authorize(this)
+            this.method = effectiveMethod
             if (json != null) {
-                method = HttpMethod.Post
-                // A stream has no replacement body on Darwin; engine must not replay an ambiguous POST.
+                // A stream has no replacement body on Darwin; engine must not replay an ambiguous mutation.
                 setBody(object : OutgoingContent.WriteChannelContent() {
                     override val contentType = ContentType.Application.Json.withParameter("charset", "utf-8")
                     override val contentLength = json.size.toLong()
@@ -171,15 +210,22 @@ class HabblaudApi(val origin: String) : AutoCloseable {
             }
         }.execute { received = true; text(it) }
         return try { attempt() } catch (e: IOException) {
-            if (e !is RedirectException) {
-                NetworkDiagnostics.record("http", "failure", status = (e as? ApiException)?.status, errorType = e::class.simpleName)
+            if (!idempotentGet || received) {
+                if (e !is RedirectException) {
+                    NetworkDiagnostics.record("http", "failure", status = (e as? ApiException)?.status, errorType = e::class.simpleName)
+                }
+                throw e
             }
-            if (body != null || received) throw e
-            attempt()
+            try { attempt() } catch (retryError: IOException) {
+                if (retryError !is RedirectException) {
+                    NetworkDiagnostics.record("http", "failure", status = (retryError as? ApiException)?.status, errorType = retryError::class.simpleName)
+                }
+                throw retryError
+            }
         }
     }
 
-    suspend fun upload(name: String, mime: String, body: AttachmentBody): String = platformUpload(this, name, mime, body)
+    suspend fun upload(name: String, mime: String, body: AttachmentBody): String = streamedUpload(name, mime, body)
 
     internal suspend fun streamedUpload(name: String, mime: String, body: AttachmentBody): String = base.preparePost(origin + "/api/messages/attachments") {
         authorize(this)
@@ -262,8 +308,6 @@ class HabblaudApi(val origin: String) : AutoCloseable {
         if (e is IOException && e !is RedirectException) {
             NetworkDiagnostics.record("http", "failure", status = (e as? ApiException)?.status, errorType = e::class.simpleName)
         }
-        // O bloco volta a código; o motivo fica no log (logcat System.out no Android).
-        println("Zaplaud mermaid: pedido falhou (${e::class.simpleName})")
         null
     }
     suspend fun logout(): Boolean = try { request("/api/remote/logout", buildJsonObject {}); true } catch (_: IOException) { false } finally {
@@ -279,27 +323,29 @@ class HabblaudApi(val origin: String) : AutoCloseable {
             receive(response)
             if (!response.status.isSuccess()) return@execute null
             if (response.contentType()?.withoutParameters() != ContentType.Image.PNG) return@execute null
-            val channel = response.bodyAsChannel()
-            val bytes = ByteArray(1024 * 1024 + 1)
-            var count = 0
-            while (count < bytes.size) {
-                val read = channel.readAvailable(bytes, count, bytes.size - count)
-                if (read < 0) break
-                count += read
-            }
-            if (count > 1024 * 1024) null else bytes.copyOf(count)
+            response.readBoundedBytes(1024 * 1024)
         }
         return try { attempt() } catch (e: IOException) {
             currentCoroutineContext().ensureActive()
-            if (e !is RedirectException) {
-                NetworkDiagnostics.record("http", "failure", status = (e as? ApiException)?.status, errorType = e::class.simpleName)
+            if (received) {
+                if (e !is RedirectException) {
+                    NetworkDiagnostics.record("http", "failure", status = (e as? ApiException)?.status, errorType = e::class.simpleName)
+                }
+                throw e
             }
-            if (received) throw e
-            attempt()
+            try { attempt() } catch (retryError: IOException) {
+                currentCoroutineContext().ensureActive()
+                if (retryError !is RedirectException) {
+                    NetworkDiagnostics.record("http", "failure", status = (retryError as? ApiException)?.status, errorType = retryError::class.simpleName)
+                }
+                throw retryError
+            }
         }
     }
     fun cancelCalls() = requests.cancelCalls()
-    override fun close() { sseRequests.close(); requests.close() }
+    override fun close() {
+        ApiCloseHooks.notify(this)
+        sseRequests.close()
+        requests.close()
+    }
 }
-
-internal expect suspend fun platformUpload(api: HabblaudApi, name: String, mime: String, body: AttachmentBody): String

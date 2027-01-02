@@ -8,7 +8,7 @@ import kotlinx.cinterop.UnsafeNumber
 import platform.Foundation.*
 
 @OptIn(ExperimentalForeignApi::class, UnsafeNumber::class)
-internal actual fun httpClient(): HttpClient = HttpClient(Darwin) {
+internal actual fun httpClient(sse: Boolean): HttpClient = HttpClient(Darwin) {
     followRedirects = false
     expectSuccess = false
     engine {
@@ -33,9 +33,5 @@ internal actual fun httpClient(): HttpClient = HttpClient(Darwin) {
             }
         }
     }
-    install(SSE) { maxReconnectionAttempts = 0 }
-}.also { it.installBoundedSse() }
-
-// Ktor 3.6.1 DarwinUtils.toDataOrStream uses a bounded 4096-byte NSStream pair for WriteChannelContent.
-// The native delegate declines redirects and provides no replacement body stream for replay.
-internal actual suspend fun platformUpload(api: HabblaudApi, name: String, mime: String, body: AttachmentBody): String = api.streamedUpload(name, mime, body)
+    if (sse) install(SSE) { maxReconnectionAttempts = 0 }
+}.also { if (sse) it.installBoundedSse() }

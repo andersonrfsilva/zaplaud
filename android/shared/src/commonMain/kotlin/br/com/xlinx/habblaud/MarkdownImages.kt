@@ -44,20 +44,46 @@ private const val IMAGE_CACHE_MAX_BYTES = 24 * 1024 * 1024
 private const val IMAGE_MAX_PIXELS = 4096L * 4096
 private const val CHAT_IMAGE_MAX_SIDE = 2048
 
-// A composição e seus efeitos acessam o cache na thread da interface, como nos diagramas.
+// Thread-safe: acessado na thread da interface e limpo em HabblaudApi.close().
+private val imageCacheLock = br.com.xlinx.habblaud.data.SessionLock()
 private val imageCache = mutableMapOf<Pair<HabblaudApi, String>, ByteArray>()
 private var imageCacheBytes = 0
+private val imageCacheHookRegistered = run {
+    br.com.xlinx.habblaud.data.registerApiCloseHook { api ->
+        imageCacheLock.lock()
+        try {
+            val keys = imageCache.keys.filter { it.first === api }
+            for (key in keys) imageCache.remove(key)?.let { imageCacheBytes -= it.size }
+        } finally { imageCacheLock.unlock() }
+    }
+    true
+}
 
-private fun removeCachedImage(key: Pair<HabblaudApi, String>) {
-    imageCache.remove(key)?.let { imageCacheBytes -= it.size }
+private fun getCachedImage(key: Pair<HabblaudApi, String>): ByteArray? {
+    imageCacheHookRegistered
+    imageCacheLock.lock()
+    try { return imageCache.remove(key)?.also { imageCache[key] = it } } finally { imageCacheLock.unlock() }
+}
+
+private fun removeCachedImageIfMatches(key: Pair<HabblaudApi, String>, expected: ByteArray) {
+    imageCacheLock.lock()
+    try {
+        if (imageCache[key] === expected) imageCache.remove(key)?.let { imageCacheBytes -= it.size }
+    } finally { imageCacheLock.unlock() }
 }
 
 private fun cacheImage(key: Pair<HabblaudApi, String>, bytes: ByteArray) {
+    imageCacheHookRegistered
     if (bytes.size > IMAGE_CACHE_MAX_BYTES) return
-    removeCachedImage(key)
-    while (imageCacheBytes + bytes.size > IMAGE_CACHE_MAX_BYTES) removeCachedImage(imageCache.keys.first())
-    imageCache[key] = bytes
-    imageCacheBytes += bytes.size
+    imageCacheLock.lock()
+    try {
+        imageCache.remove(key)?.let { imageCacheBytes -= it.size }
+        while (imageCacheBytes + bytes.size > IMAGE_CACHE_MAX_BYTES) {
+            imageCache.remove(imageCache.keys.first())?.let { imageCacheBytes -= it.size }
+        }
+        imageCache[key] = bytes
+        imageCacheBytes += bytes.size
+    } finally { imageCacheLock.unlock() }
 }
 
 internal expect fun imageDimensions(bytes: ByteArray): Pair<Int, Int>?
@@ -94,6 +120,7 @@ internal abstract class MarkdownGifPainter : Painter() {
 @Composable
 internal fun MarkdownImages(text: String, api: HabblaudApi) {
     val images = remember(text) { markdownImages(text) }
+    if (images.isEmpty()) return
     Column {
         images.forEach { (alt, dest) ->
             val kind = markdownImageKind(dest)
@@ -105,7 +132,7 @@ internal fun MarkdownImages(text: String, api: HabblaudApi) {
 @Composable
 private fun MarkdownImage(alt: String, dest: String, kind: ImageKind, api: HabblaudApi) {
     val key = api to dest
-    var bytes by remember(key) { mutableStateOf(if (kind == ImageKind.DATA) null else imageCache[key]) }
+    var bytes by remember(key) { mutableStateOf(if (kind == ImageKind.DATA) null else getCachedImage(key)) }
     var loading by remember(key) { mutableStateOf(false) }
     var failed by remember(key) { mutableStateOf(false) }
     suspend fun load() {
@@ -152,7 +179,7 @@ private fun MarkdownImage(alt: String, dest: String, kind: ImageKind, api: Habbl
         }
         failed = decodedPainter == null
         if (failed) {
-            if (kind != ImageKind.DATA && imageCache[key] === encoded) removeCachedImage(key)
+            if (kind != ImageKind.DATA) removeCachedImageIfMatches(key, encoded)
             bytes = null
         }
     }

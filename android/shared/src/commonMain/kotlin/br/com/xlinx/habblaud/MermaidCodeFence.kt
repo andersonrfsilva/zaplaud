@@ -41,15 +41,17 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import br.com.xlinx.habblaud.data.HabblaudApi
 import br.com.xlinx.habblaud.data.MermaidSvgCache
+import br.com.xlinx.habblaud.data.registerApiCloseHook
 import com.mikepenz.markdown.compose.components.MarkdownComponentModel
 import com.mikepenz.markdown.compose.elements.MarkdownCodeFence
 import com.mikepenz.markdown.compose.elements.MarkdownCodeBlock
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.intellij.markdown.MarkdownTokenTypes
 import org.intellij.markdown.ast.findChildOfType
 import org.intellij.markdown.ast.getTextInNode
 
-private val mermaidCache = MermaidSvgCache()
+private val mermaidCache = MermaidSvgCache().also { cache -> registerApiCloseHook { cache.evict(it) } }
 
 // O desenho fica sobre fundo branco; os leitores SVG nativos não resolvem var(), então as cores do tema viram fixas.
 private val svgPalette = mapOf(
@@ -99,29 +101,33 @@ private fun MermaidContent(model: MarkdownComponentModel, api: HabblaudApi, lang
         return
     }
     val key = api to source
-    var bytes by remember(key, svg) { mutableStateOf(if (svg) svgThemeColors(source).encodeToByteArray() else null) }
+    var bytes by remember(key, svg) { mutableStateOf(if (svg) svgThemeColors(source).encodeToByteArray() else mermaidCache[key]) }
     if (!svg) LaunchedEffect(key) {
-        bytes = mermaidCache[key] ?: api.mermaid(source)?.also { mermaidCache[key] = it }
+        if (bytes == null) bytes = mermaidCache[key] ?: api.mermaid(source)?.also { mermaidCache[key] = it }
     }
     val density = LocalDensity.current
-    val painter = remember(bytes, density) {
-        try { bytes?.let { mermaidPainter(it, density) } }
-        catch (e: Exception) {
-            if (e is CancellationException) throw e
-            println("Zaplaud mermaid: SVG recusado (${e::class.simpleName})")
-            // Sem isso o SVG ruim ficaria no cache até o processo morrer, mesmo com o servidor corrigido.
-            if (!svg) bytes?.let { mermaidCache.remove(key, it) }
-            null
-        }
+    fun decode(raw: ByteArray): Painter? = try {
+        mermaidPainter(raw, density)
+    } catch (_: Exception) {
+        // Sem isso o SVG ruim ficaria no cache até o processo morrer, mesmo com o servidor corrigido.
+        if (!svg) mermaidCache.remove(key, raw)
+        null
     }
-    if (painter == null) MarkdownCodeFence(model.content, model.node, model.typography.code)
+    // O que já está em memória sai no primeiro quadro: trocar código por desenho muda a altura e faz a lista pular.
+    var painter by remember(key, svg, density) { mutableStateOf(bytes?.let { decode(it) }) }
+    LaunchedEffect(key, svg, density, bytes) {
+        val raw = bytes
+        if (painter == null && raw != null) painter = withContext(Dispatchers.Default) { decode(raw) }
+    }
+    val resolved = painter
+    if (resolved == null) MarkdownCodeFence(model.content, model.node, model.typography.code)
     else {
         var fullscreen by remember { mutableStateOf(false) }
         Surface(color = Color.White, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().clickable { fullscreen = true }) {
-            Image(painter, contentDescription = source, contentScale = ContentScale.Fit,
-                modifier = Modifier.padding(8.dp).fillMaxWidth().aspectRatio(painter.intrinsicSize.width / painter.intrinsicSize.height))
+            Image(resolved, contentDescription = source, contentScale = ContentScale.Fit,
+                modifier = Modifier.padding(8.dp).fillMaxWidth().aspectRatio(resolved.intrinsicSize.width / resolved.intrinsicSize.height))
         }
-        if (fullscreen) MermaidFullscreen(painter, source) { fullscreen = false }
+        if (fullscreen) MermaidFullscreen(resolved, source) { fullscreen = false }
     }
 }
 

@@ -5,7 +5,7 @@ import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.sse.SSE
 import java.util.concurrent.TimeUnit
 
-internal actual fun httpClient(): HttpClient = HttpClient(OkHttp) {
+internal actual fun httpClient(sse: Boolean): HttpClient = HttpClient(OkHttp) {
     followRedirects = false
     expectSuccess = false
     engine {
@@ -43,7 +43,5 @@ internal actual fun httpClient(): HttpClient = HttpClient(OkHttp) {
             cookieJar(okhttp3.CookieJar.NO_COOKIES)
         }
     }
-    install(SSE) { maxReconnectionAttempts = 0 }
-}.also { it.installBoundedSse() }
-
-internal actual suspend fun platformUpload(api: HabblaudApi, name: String, mime: String, body: AttachmentBody): String = api.streamedUpload(name, mime, body)
+    if (sse) install(SSE) { maxReconnectionAttempts = 0 }
+}.also { if (sse) it.installBoundedSse() }
