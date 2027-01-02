@@ -75,32 +75,6 @@ expect fun platformEntryTime(at: Long, now: Long): String
 expect fun platformRecentTime(at: Long, now: Long): String
 expect fun platformDeadline(at: Long): String
 expect fun retryAfterDeadline(value: String?, now: Long): Long
-internal class UiStrings(private val values: Map<StringResource, String>) {
-    operator fun invoke(resource: StringResource, vararg arguments: Any): String {
-        val source = values.getValue(resource)
-        if (arguments.isEmpty()) return source
-        return FORMAT_TOKEN.replace(source) { match ->
-            if (match.value == "%%") "%" else arguments[match.groupValues[1].toInt() - 1].toString()
-        }
-    }
-
-    private companion object {
-        val FORMAT_TOKEN = Regex("%%|%([0-9]+)\\$[sd]")
-    }
-}
-
-@Composable
-internal fun rememberUiStrings(): UiStrings? {
-    val environment = org.jetbrains.compose.resources.rememberResourceEnvironment()
-    var strings by remember { mutableStateOf<UiStrings?>(null) }
-    LaunchedEffect(environment) {
-        val resources = br.com.xlinx.habblaud.resources.Res.allStringResources.values
-        val values = HashMap<StringResource, String>(resources.size)
-        for (resource in resources) values[resource] = org.jetbrains.compose.resources.getString(environment, resource)
-        strings = UiStrings(values)
-    }
-    return strings
-}
 
 /**
  * Teto dos menus suspensos: no Mac (app do iPad) o popup chegou a medir o menu com altura infinita e o

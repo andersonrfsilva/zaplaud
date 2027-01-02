@@ -7,19 +7,12 @@ import br.com.xlinx.habblaud.resources.*
 import org.jetbrains.compose.resources.*
 import androidx.compose.ui.platform.testTag
 
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.ui.unit.DpOffset
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,37 +21,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.outlined.PushPin
-import androidx.compose.material.icons.outlined.StarBorder
-import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.runtime.*
@@ -66,33 +36,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.platform.LocalCursorBlinkEnabled
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.key.*
-import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isPrimaryPressed
-import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.TextRange
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -101,19 +57,11 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.disabled
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.onLongClick
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
@@ -131,15 +79,10 @@ import com.mikepenz.markdown.m3.markdownTypography
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -306,7 +249,7 @@ internal fun ReadingScreen(apis: Map<String, HabblaudApi>, downloadCenter: (Stri
         pendingSession.value = null
     } }
     val selectedOrigin = states.entries.firstOrNull { it.value.selected != null }?.key
-    val listOrigin = filter ?: apis.keys.first()
+    val listOrigin = filter ?: apis.keys.firstOrNull() ?: return
     val actionOrigin = selectedOrigin ?: listOrigin
     val api = apis.getValue(actionOrigin)
     val controller = controllers.getValue(actionOrigin)
@@ -317,17 +260,28 @@ internal fun ReadingScreen(apis: Map<String, HabblaudApi>, downloadCenter: (Stri
         states.values.any { it.connection == "connecting" } -> "connecting"
         else -> "connected"
     }
+    val stateValuesSnapshot = states.values.toList()
+    val mergedSessions = remember(stateValuesSnapshot, filter) { mergeSessions(states, filter) }
+    val mergedUnread = remember(stateValuesSnapshot) {
+        buildMap { stateValuesSnapshot.forEach { putAll(it.unread) } }
+    }
+    val mergedMarks = remember(stateValuesSnapshot) {
+        buildMap { stateValuesSnapshot.forEach { putAll(it.marks) } }
+    }
+    val anyTerminalAllowed = remember(stateValuesSnapshot) { stateValuesSnapshot.any { it.terminalAllowed } }
     fun mergedFrom(base: String) = states.getValue(base).copy(
-        sessions = mergeSessions(states, filter),
-        unread = states.values.flatMap { it.unread.entries }.associate { it.toPair() },
-        marks = states.values.flatMap { it.marks.entries }.associate { it.toPair() },
+        sessions = mergedSessions,
+        unread = mergedUnread,
+        marks = mergedMarks,
         connection = combinedConnection,
-        terminalAllowed = states.values.any { it.terminalAllowed },
+        terminalAllowed = anyTerminalAllowed,
         error = null
     )
     val conversationState = selectedOrigin?.let { states.getValue(it) }
-    val state = conversationState ?: mergedFrom(actionOrigin)
-    val sessionsStateWide = mergedFrom(listOrigin)
+    val sessionsStateWide = remember(states[listOrigin], mergedSessions, mergedUnread, mergedMarks, combinedConnection, anyTerminalAllowed) {
+        mergedFrom(listOrigin)
+    }
+    val state = conversationState ?: if (actionOrigin == listOrigin) sessionsStateWide else mergedFrom(actionOrigin)
     val composer by controller.messages.state.collectAsStateWithLifecycle()
     val liveCall = LiveCall.current
     val callKey = liveCall?.item?.key
@@ -841,8 +795,10 @@ internal fun StatusLine(session: SessionItem, modifier: Modifier = Modifier, com
     }
 }
 
+private val STATUS_ELLIPSIS = Regex("(?:…|\\.{1,3})$")
+
 /** Atividade sem as reticências do fim (a linha põe as dela); vazia vira null. */
-internal fun statusLineText(activity: String?): String? = activity?.trim()?.replace(Regex("(?:…|\\.{1,3})$"), "")?.trim()?.takeIf { it.isNotEmpty() }
+internal fun statusLineText(activity: String?): String? = activity?.trim()?.replace(STATUS_ELLIPSIS, "")?.trim()?.takeIf { it.isNotEmpty() }
 
 /** Cronômetro da linha de estado: "0:07", "12:31", "1:02:10". */
 internal fun stopwatch(ms: Long): String {
@@ -984,11 +940,13 @@ internal fun EntryView(entry: TerminalEntry, results: Map<String?, List<Terminal
                     val action = stringResource(if (expanded) Res.string.collapse else Res.string.expand)
                     // Hora do último evento do grupo no cabeçalho (nas ferramentas, o último resultado também conta): dá
                     // para ver, sem expandir, se o agente segue trabalhando ou parou.
-                    val last = if (entry.kind == "tool") (tools.mapNotNull { it.at } + tools.flatMap { results[it.id].orEmpty() }.mapNotNull { it.at }).maxOrNull() ?: entry.at else entry.at
+                    val last = remember(entry.kind, entry.at, tools, results) {
+                        if (entry.kind == "tool") (tools.mapNotNull { it.at } + tools.flatMap { results[it.id].orEmpty() }.mapNotNull { it.at }).maxOrNull() ?: entry.at else entry.at
+                    }
+                    val failed = remember(tools, results) { tools.count { tool -> results[tool.id].orEmpty().any { it.error } } }
                     Row(Modifier.fillMaxWidth().onGloballyPositioned { headerY = it.positionInWindow().y }.clickable(onClickLabel = action, role = Role.Button) { val before = headerY; keepPlace(before) { headerY }; onExpanded(!expanded) }, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(if (entry.kind == "tool") Icons.Default.Build else Icons.Outlined.Psychology, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        val failed = tools.count { tool -> results[tool.id].orEmpty().any { it.error } }
                         if (failed > 0) Text(pluralStringResource(Res.plurals.tools_failed, failed, failed), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                         last?.let { Text(entryTime(it), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1156,13 +1114,15 @@ internal fun visibleEntries(entries: List<TerminalEntry>, view: String): List<Te
  * Erros de resposta (`<id>:err`) seguidos de mais trabalho do agente no mesmo turno: a conexão com o provedor caiu
  * e o omp continuou. Erro sem continuação até a próxima mensagem sua não entra (esse fica visível como erro).
  */
+private val RECOVERED_KINDS = setOf("assistant", "tool", "thinking")
+
 internal fun recoveredErrors(entries: List<TerminalEntry>): Set<String> {
     val recovered = mutableSetOf<String>()
     var pending = mutableListOf<String>()
     for (entry in entries) when {
         entry.kind == "user" -> pending = mutableListOf()
         entry.kind == "system" && entry.id.endsWith(":err") -> pending += entry.id
-        entry.kind in setOf("assistant", "tool", "thinking") -> { recovered += pending; pending = mutableListOf() }
+        entry.kind in RECOVERED_KINDS -> { recovered += pending; pending = mutableListOf() }
     }
     return recovered
 }
@@ -1223,15 +1183,10 @@ private fun SessionInfoSheet(api: HabblaudApi, session: SessionItem, entries: Li
     val contextTokens = details?.contextTokens ?: session.contextTokens
     val contextWindow = details?.contextWindow ?: session.contextWindow
     val gitBranch = details?.gitBranch ?: session.gitBranch
-    val owner = LocalLifecycleOwner.current
-    var now by remember { mutableLongStateOf(uiNowMillis()) }
-    if (!closed && LocalDesktopWindow.current?.isWindowFocused != false) LaunchedEffect(owner) {
-        owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                now = uiNowMillis()
-                kotlinx.coroutines.delay(1000 - now % 1000)
-            }
-        }
+    val entryCounts = remember(entries) {
+        var u = 0; var a = 0
+        for (e in entries) when (e.kind) { "user" -> u++; "assistant" -> a++ }
+        u to a
     }
     ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -1250,17 +1205,17 @@ private fun SessionInfoSheet(api: HabblaudApi, session: SessionItem, entries: Li
                 session.task?.takeIf { it.isNotBlank() }?.let { InfoLine(Res.string.info_task, it) }
                 val state = if (closed) stringResource(Res.string.info_closed) else statusLabel(session.status) ?: session.status
                 state?.let { InfoLine(Res.string.info_status, it) }
-                if (!closed) session.statusSince?.let { InfoLine(Res.string.info_elapsed, stopwatch((now - it).coerceAtLeast(0))) }
+                if (!closed) session.statusSince?.let { LiveElapsedInfoLine(Res.string.info_elapsed, it) }
                 startedAt?.let { InfoLine(Res.string.info_started, remember(it) { platformDeadline(it) }) }
                 val endedAt = lastAt.takeIf { closed }
                 endedAt?.let { InfoLine(Res.string.info_ended, remember(it) { platformDeadline(it) }) }
-                val durationEnd = if (closed) endedAt else now
-                if (startedAt != null && durationEnd != null) {
-                    InfoLine(Res.string.info_duration, stopwatch((durationEnd - startedAt).coerceAtLeast(0)))
+                if (startedAt != null) {
+                    if (closed) endedAt?.let { InfoLine(Res.string.info_duration, stopwatch((it - startedAt).coerceAtLeast(0))) }
+                    else LiveElapsedInfoLine(Res.string.info_duration, startedAt)
                 }
                 session.activity?.takeIf { it.isNotBlank() }?.let { InfoLine(Res.string.info_activity, it) }
-                if (!closed) lastAt?.let { InfoLine(Res.string.info_last_activity, relativeTime(it)) }
-                InfoLine(Res.string.info_loaded, stringResource(Res.string.info_loaded_value, entries.count { it.kind == "user" }, entries.count { it.kind == "assistant" }) + if (truncated) " · " + stringResource(Res.string.info_partial) else "")
+                if (!closed) lastAt?.let { LiveRelativeInfoLine(Res.string.info_last_activity, it) }
+                InfoLine(Res.string.info_loaded, stringResource(Res.string.info_loaded_value, entryCounts.first, entryCounts.second) + if (truncated) " · " + stringResource(Res.string.info_partial) else "")
             }
             if (!model.isNullOrBlank() || thinkingText != null) InfoSection(Res.string.info_model_section) {
                 model?.takeIf { it.isNotBlank() }?.let { InfoLine(Res.string.model_menu, it) }
@@ -1463,9 +1418,42 @@ internal val THINKING_LEVELS = listOf("off", "minimal", "low", "medium", "high",
 /** Cópia de COMMANDCODE_EFFORT_LEVELS em shared/commandcode-events.ts. */
 internal val COMMANDCODE_THINKING_LEVELS = listOf("off", "low", "medium", "high", "xhigh", "max")
 
+@Composable
+private fun LiveElapsedInfoLine(label: StringResource, since: Long) {
+    val owner = LocalLifecycleOwner.current
+    var now by remember { mutableLongStateOf(uiNowMillis()) }
+    if (LocalDesktopWindow.current?.isWindowFocused != false) LaunchedEffect(owner) {
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                now = uiNowMillis()
+                kotlinx.coroutines.delay(1000 - now % 1000)
+            }
+        }
+    }
+    InfoLine(label, stopwatch((now - since).coerceAtLeast(0)))
+}
+
+@Composable
+private fun LiveRelativeInfoLine(label: StringResource, at: Long) {
+    val owner = LocalLifecycleOwner.current
+    var tick by remember { mutableIntStateOf(0) }
+    if (LocalDesktopWindow.current?.isWindowFocused != false) LaunchedEffect(owner) {
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                kotlinx.coroutines.delay(30_000)
+                tick++
+            }
+        }
+    }
+    tick // força reavaliação periódica só desta linha
+    InfoLine(label, relativeTime(at))
+}
+
+private val MODEL_PREFIX = Regex("^(claude|gpt|gemini|grok|glm|kimi|qwen|deepseek|mistral|llama)-", RegexOption.IGNORE_CASE)
+
 /** Modelo sem provedor nem fornecedor: "anthropic/claude-opus-5-5" vira "opus-5-5"; "openai/gpt-5.5" vira "5.5". */
 internal fun shortModel(model: String): String =
-    model.substringAfterLast('/').replace(Regex("^(claude|gpt|gemini|grok|glm|kimi|qwen|deepseek|mistral|llama)-", RegexOption.IGNORE_CASE), "")
+    model.substringAfterLast('/').replace(MODEL_PREFIX, "")
 
 @Composable
 internal fun thinkingLabel(level: String): String = when (level) {

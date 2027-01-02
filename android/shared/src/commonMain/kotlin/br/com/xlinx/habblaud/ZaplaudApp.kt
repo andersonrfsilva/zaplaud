@@ -3,7 +3,12 @@ package br.com.xlinx.habblaud
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.focus.FocusDirection
@@ -16,7 +21,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -40,14 +47,34 @@ internal fun logoutError(cleaned: Boolean, revoked: Boolean): StringResource? = 
     else -> null
 }
 
+private val ZaplaudDarkColors = darkColorScheme(
+    primary = Color(0xFF9CDCC6), onPrimary = Color(0xFF00382A),
+    primaryContainer = Color(0xFF195342), onPrimaryContainer = Color(0xFFB8F5DD),
+    secondary = Color(0xFFACD2C4), onSecondary = Color(0xFF17372D),
+    secondaryContainer = Color(0xFF294D40), onSecondaryContainer = Color(0xFFC9EEE0),
+    surface = Color(0xFF171F1B), onSurface = Color(0xFFE0E9E2),
+    background = Color(0xFF101814), onBackground = Color(0xFFE0E9E2),
+    surfaceVariant = Color(0xFF3E4A42), onSurfaceVariant = Color(0xFFC1CEC4),
+    surfaceContainerLowest = Color(0xFF0B120F), surfaceContainerLow = Color(0xFF171F1B),
+    surfaceContainer = Color(0xFF1B241F), surfaceContainerHigh = Color(0xFF253029),
+    surfaceContainerHighest = Color(0xFF303B34),
+)
+
+private val ZaplaudLightColors = lightColorScheme(
+    primary = Color(0xFF176B58), onPrimary = Color.White,
+    primaryContainer = Color(0xFFD3EEE3), onPrimaryContainer = Color(0xFF002117),
+    secondary = Color(0xFF416A60), secondaryContainer = Color(0xFFDCEFE6), onSecondaryContainer = Color(0xFF173C31),
+    surface = Color.White, background = Color(0xFFF7FAF8),
+    surfaceVariant = Color(0xFFE2EEE7), onSurfaceVariant = Color(0xFF3C4A43),
+    surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFF3F8F4),
+    surfaceContainer = Color(0xFFEBF3EE), surfaceContainerHigh = Color(0xFFE3EFE7),
+    surfaceContainerHighest = Color(0xFFDBEAE1),
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ZaplaudApp(store: LocalStateStore = remember { LocalStateStore() }) {
     val notificationsPlatform = LocalNotificationPlatform.current
-    val strings = rememberUiStrings() ?: run {
-        Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) { CircularProgressIndicator() }
-        return
-    }
     val theme by store.theme.collectAsState(initial = "system")
     val dark = when (theme) { "light" -> false; "dark" -> true; else -> isSystemInDarkTheme() }
     val fontScale by store.fontScale.collectAsState(initial = 1f)
@@ -61,27 +88,7 @@ fun ZaplaudApp(store: LocalStateStore = remember { LocalStateStore() }) {
             }
         }
     }
-            MaterialTheme(colorScheme = if (dark) darkColorScheme(
-                primary = Color(0xFF9CDCC6), onPrimary = Color(0xFF00382A),
-                primaryContainer = Color(0xFF195342), onPrimaryContainer = Color(0xFFB8F5DD),
-                secondary = Color(0xFFACD2C4), onSecondary = Color(0xFF17372D),
-                secondaryContainer = Color(0xFF294D40), onSecondaryContainer = Color(0xFFC9EEE0),
-                surface = Color(0xFF171F1B), onSurface = Color(0xFFE0E9E2),
-                background = Color(0xFF101814), onBackground = Color(0xFFE0E9E2),
-                surfaceVariant = Color(0xFF3E4A42), onSurfaceVariant = Color(0xFFC1CEC4),
-                surfaceContainerLowest = Color(0xFF0B120F), surfaceContainerLow = Color(0xFF171F1B),
-                surfaceContainer = Color(0xFF1B241F), surfaceContainerHigh = Color(0xFF253029),
-                surfaceContainerHighest = Color(0xFF303B34)
-            ) else lightColorScheme(
-                primary = Color(0xFF176B58), onPrimary = Color.White,
-                primaryContainer = Color(0xFFD3EEE3), onPrimaryContainer = Color(0xFF002117),
-                secondary = Color(0xFF416A60), secondaryContainer = Color(0xFFDCEFE6), onSecondaryContainer = Color(0xFF173C31),
-                surface = Color.White, background = Color(0xFFF7FAF8),
-                surfaceVariant = Color(0xFFE2EEE7), onSurfaceVariant = Color(0xFF3C4A43),
-                surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFF3F8F4),
-                surfaceContainer = Color(0xFFEBF3EE), surfaceContainerHigh = Color(0xFFE3EFE7),
-                surfaceContainerHighest = Color(0xFFDBEAE1)
-            )) {
+            MaterialTheme(colorScheme = if (dark) ZaplaudDarkColors else ZaplaudLightColors) {
                 CompositionLocalProvider(LocalUriHandler provides safeUriHandler, LocalDensity provides scaledDensity) {
                 var servers by remember { mutableStateOf<List<String>>(emptyList()) }
                 val apis = remember { mutableStateMapOf<String, HabblaudApi>() }
@@ -114,7 +121,7 @@ fun ZaplaudApp(store: LocalStateStore = remember { LocalStateStore() }) {
                         if (preference == true && notificationsPlatform.whileOpenOnly) notificationsPlatform.setEnabled(true)
                     } catch (e: Exception) {
                         if (e is kotlinx.coroutines.CancellationException) throw e
-                        message = strings(Res.string.storage_error)
+                        message = getString(Res.string.storage_error)
                     }
                 }
                 fun answerNotifications(enabled: Boolean) {
@@ -127,7 +134,7 @@ fun ZaplaudApp(store: LocalStateStore = remember { LocalStateStore() }) {
                             if (enabled) notificationsPlatform.setEnabled(true)
                         } catch (e: Exception) {
                             if (e is kotlinx.coroutines.CancellationException) throw e
-                            message = strings(Res.string.storage_error)
+                            message = getString(Res.string.storage_error)
                         } finally { savingNotificationChoice = false }
                     }
                 }
@@ -135,7 +142,7 @@ fun ZaplaudApp(store: LocalStateStore = remember { LocalStateStore() }) {
                     store.notificationsEnabled()
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
-                    if (message.isEmpty()) message = strings(Res.string.storage_error)
+                    if (message.isEmpty()) message = getString(Res.string.storage_error)
                     false
                 }
                 LocalAppUpdateUi.current?.prompt?.invoke()
@@ -146,7 +153,15 @@ fun ZaplaudApp(store: LocalStateStore = remember { LocalStateStore() }) {
                     try {
                         servers = store.servers()
                         for (origin in servers) {
-                            val api = withContext(Dispatchers.IO) { HabblaudApi(origin) }
+                            val api = try {
+                                withContext(Dispatchers.IO) { HabblaudApi(origin) }
+                            } catch (e: Exception) {
+                                if (e is kotlinx.coroutines.CancellationException) throw e
+                                // Um servidor sem acesso ao chaveiro não impede os outros; entrar de novo tenta outra vez.
+                                needsLogin = needsLogin + origin
+                                message = getString(storageError(e))
+                                continue
+                            }
                             apis[origin] = api
                             if (api.cookies.requestHeader("$origin/api/access") == null) {
                                 needsLogin = needsLogin + origin
@@ -154,7 +169,7 @@ fun ZaplaudApp(store: LocalStateStore = remember { LocalStateStore() }) {
                         }
                     } catch (e: Exception) {
                         if (e is kotlinx.coroutines.CancellationException) throw e
-                        message = strings(storageError(e))
+                        message = getString(storageError(e))
                     } finally { loaded = true }
                     coroutineScope {
                         servers.forEach { origin ->
@@ -197,7 +212,7 @@ fun ZaplaudApp(store: LocalStateStore = remember { LocalStateStore() }) {
                                         downloadRegistry.drop(origin)
                                         needsLogin = needsLogin - origin
                                         servers = servers - origin
-                                        message = logoutError(cleaned, revoked)?.let { strings(it) }.orEmpty()
+                                        message = logoutError(cleaned, revoked)?.let { getString(it) }.orEmpty()
                                         if (servers.isNotEmpty() && notificationsEnabled()) notificationsPlatform.restart()
                                         else notificationsPlatform.setEnabled(false)
                                     }
@@ -221,18 +236,21 @@ fun ZaplaudApp(store: LocalStateStore = remember { LocalStateStore() }) {
                 }
                 when {
                     !loaded -> Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) { CircularProgressIndicator() }
-                    servers.isEmpty() -> key(loginOrigin) {
+                    servers.none { it in apis } -> key(loginOrigin) {
                         LoginForm(
-                            initialUrl = loginOrigin.orEmpty(),
+                            initialUrl = loginOrigin ?: servers.firstOrNull().orEmpty(),
                             store = store,
                             onDone = onLoginDone,
                             onCancel = null
                         )
                     }
                     else -> Box(Modifier.fillMaxSize()) {
+                        val activeApis by remember {
+                            derivedStateOf { servers.mapNotNull { origin -> apis[origin]?.let { origin to it } }.toMap() }
+                        }
                         ReadingScreen(
                             downloadCenter = downloadRegistry::center,
-                            apis = servers.mapNotNull { origin -> apis[origin]?.let { origin to it } }.toMap(),
+                            apis = activeApis,
                             needsLogin = needsLogin,
                             store = store,
                             onUnauthorized = { origin -> needsLogin = needsLogin + origin },
@@ -274,7 +292,7 @@ fun ZaplaudApp(store: LocalStateStore = remember { LocalStateStore() }) {
                 if (message.isNotEmpty()) AlertDialog(
                     onDismissRequest = { message = "" },
                     text = { Text(message) },
-                    confirmButton = { TextButton(onClick = { message = "" }) { Text(stringResource(Res.string.confirm)) } }
+                    confirmButton = { TextButton(onClick = { message = "" }) { Text(stringResource(Res.string.files_close)) } }
                 )
                 }
             }
@@ -288,10 +306,10 @@ private fun LoginForm(
     onDone: (String, HabblaudApi) -> Unit,
     onCancel: (() -> Unit)?
 ) {
-    val strings = rememberUiStrings() ?: return
     var url by remember { mutableStateOf(initialUrl) }
     var user by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var confirmHttpOrigin by remember { mutableStateOf<String?>(null) }
@@ -310,15 +328,18 @@ private fun LoginForm(
     DisposableEffect(Unit) { onDispose { pendingApi?.close() } }
     fun connect() {
         val origin = UrlPolicy.origin(url)
-        if (origin == null) { password = ""; message = strings(Res.string.invalid_url); return }
+        if (origin == null) {
+            scope.launch { message = getString(Res.string.invalid_url) }
+            return
+        }
         val secret = password
-        password = ""
         busy = true
+        message = ""
         scope.launch {
             try {
                 retryUntil = store.retryUntil(origin)
                 if (uiNowMillis() < retryUntil) {
-                    message = strings(Res.string.rate_limited, ((retryUntil - uiNowMillis() + 999) / 1000).toString())
+                    message = getString(Res.string.rate_limited, ((retryUntil - uiNowMillis() + 999) / 1000).toString())
                     return@launch
                 }
                 pendingApi?.close()
@@ -327,6 +348,7 @@ private fun LoginForm(
                 pendingApi = current
                 current.login(user, secret)
                 current.access()
+                password = ""
                 withContext(NonCancellable) {
                     store.addServer(origin)
                     onDone(origin, current)
@@ -335,20 +357,20 @@ private fun LoginForm(
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 message = when (e) {
-                    is RedirectException -> strings(Res.string.redirect_error)
+                    is RedirectException -> getString(Res.string.redirect_error)
                     is ApiException -> when (e.status) {
-                        401 -> strings(Res.string.login_error)
-                        403 -> strings(Res.string.forbidden)
+                        401 -> { password = ""; getString(Res.string.login_error) }
+                        403 -> getString(Res.string.forbidden)
                         429 -> {
                             val now = uiNowMillis()
                             retryUntil = retryAfterDeadline(e.retryAfter, now)
                             store.setRetryUntil(origin, retryUntil)
-                            strings(Res.string.rate_limited, e.retryAfter ?: "60")
+                            getString(Res.string.rate_limited, e.retryAfter ?: "60")
                         }
-                        else -> strings(Res.string.http_error, e.status)
+                        else -> getString(Res.string.http_error, e.status)
                     }
-                    is IllegalStateException -> strings(storageError(e))
-                    else -> strings(Res.string.network_error)
+                    is IllegalStateException -> getString(storageError(e))
+                    else -> getString(Res.string.network_error)
                 }
             } finally {
                 pendingApi?.close()
@@ -358,6 +380,7 @@ private fun LoginForm(
         }
     }
     fun requestLogin() {
+        if (busy || user.isEmpty() || password.isEmpty()) return
         val origin = UrlPolicy.origin(url)
         if (origin == null) connect()
         else if (origin.startsWith("http://")) confirmHttpOrigin = origin
@@ -385,9 +408,37 @@ private fun LoginForm(
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(stringResource(Res.string.connection), style = MaterialTheme.typography.headlineMedium)
-            OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth().testTag("server-url").then(tabMoves), enabled = !busy, label = { Text(stringResource(Res.string.server_url)) }, singleLine = true)
-            OutlinedTextField(user, { user = it }, Modifier.fillMaxWidth().testTag("username").then(tabMoves), label = { Text(stringResource(Res.string.user)) }, singleLine = true)
-            OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth().testTag("password").then(tabMoves), label = { Text(stringResource(Res.string.password)) }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+            OutlinedTextField(
+                url, { url = it }, Modifier.fillMaxWidth().testTag("server-url").then(tabMoves),
+                enabled = !busy, label = { Text(stringResource(Res.string.server_url)) }, singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Next) }),
+            )
+            OutlinedTextField(
+                user, { user = it }, Modifier.fillMaxWidth().testTag("username").then(tabMoves),
+                enabled = !busy, label = { Text(stringResource(Res.string.user)) }, singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Next) }),
+            )
+            OutlinedTextField(
+                password, { password = it },
+                Modifier.fillMaxWidth().testTag("password").then(tabMoves).onPreviewKeyEvent {
+                    if (it.type == KeyEventType.KeyDown && (it.key == Key.Enter || it.key == Key.NumPadEnter) && !it.isShiftPressed && !it.isCtrlPressed && !it.isAltPressed && !it.isMetaPressed) {
+                        requestLogin(); true
+                    } else false
+                },
+                enabled = !busy,
+                label = { Text(stringResource(Res.string.password)) },
+                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showPassword = !showPassword }, enabled = !busy) {
+                        Icon(if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = stringResource(if (showPassword) Res.string.password_hide else Res.string.password_show))
+                    }
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { requestLogin() }),
+            )
             Button(modifier = Modifier.fillMaxWidth().testTag("login-submit"), enabled = !busy && user.isNotEmpty() && password.isNotEmpty(), onClick = { requestLogin() }) { Text(stringResource(Res.string.login)) }
             if (busy) CircularProgressIndicator()
             if (message.isNotEmpty()) Text(message, color = MaterialTheme.colorScheme.error)

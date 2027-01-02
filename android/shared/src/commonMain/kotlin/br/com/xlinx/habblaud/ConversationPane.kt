@@ -1,6 +1,7 @@
 package br.com.xlinx.habblaud
 
 import androidx.compose.foundation.clickable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
@@ -247,7 +248,7 @@ internal fun ColumnScope.ConversationContent(
     onPermissionSession: (SessionItem) -> Unit,
     onUnauthorized: () -> Unit,
 ) {
-    val results = state.entries.filter { it.kind == "result" }.groupBy { it.toolUseId }
+    val results = remember(state.entries) { state.entries.filter { it.kind == "result" }.groupBy { it.toolUseId } }
     // Lista invertida: o índice 0 é a entrada mais nova. A conversa já abre no fim, sem rolar por todo o histórico.
     val listState = remember(selected.key) { LazyListState() }
     val following by remember(listState, findOpen) {
@@ -367,11 +368,14 @@ internal fun ColumnScope.ConversationContent(
     }
     var activeFind by remember(selected.key, findOpen, findQuery) { mutableStateOf<Pair<String, FindLocation>?>(null) }
     var findStep by remember(selected.key, findOpen) { mutableIntStateOf(0) }
+    val topVisibleIndex by remember(listState, rows.size) {
+        derivedStateOf { listState.layoutInfo.visibleItemsInfo.lastOrNull { it.index < rows.size }?.index }
+    }
     val findIndex = if (matches.isEmpty()) -1 else {
         val active = matches.indexOfFirst { rows[it.message].entry.id == activeFind?.first && it.location == activeFind?.second }
         if (active >= 0) active else {
             // O maior índice visível na lista invertida corresponde à mensagem mais alta na tela.
-            val top = listState.layoutInfo.visibleItemsInfo.lastOrNull { it.index < rows.size }?.index
+            val top = topVisibleIndex
             initialFindIndex(matches, if (top == null) 0 else rows.lastIndex - top)
         }
     }
@@ -415,7 +419,6 @@ internal fun ColumnScope.ConversationContent(
         ConversationFindBar(findQuery, onFindQueryChange, findTerm.isNotEmpty(), findIndex, matches.size, { step(-1) }, { step(1) }, onCloseFind)
     }
     state.error?.let { error -> Text(stringResource(readingErrorResource(error)), color = MaterialTheme.colorScheme.error) }
-    Spacer(Modifier.height(1.dp))
     if (selected.agentId == null) Text(stringResource(Res.string.history_read_only))
     if (!state.terminalAllowed) Text(stringResource(Res.string.terminal_blocked))
     state.readingError?.let { error ->
@@ -436,9 +439,11 @@ internal fun ColumnScope.ConversationContent(
     val bottom = rows.lastOrNull()?.entry?.id
     val bottomSeen = remember(selected.key) { arrayOfNulls<String>(1) }
     val wasFollowing = following
-    if (bottom != bottomSeen[0]) {
-        if (wasFollowing && restored && readingAnchor == null) listState.requestScrollToItem(0)
-        bottomSeen[0] = bottom
+    SideEffect {
+        if (bottom != bottomSeen[0]) {
+            if (wasFollowing && restored && readingAnchor == null) listState.requestScrollToItem(0)
+            bottomSeen[0] = bottom
+        }
     }
     LaunchedEffect(lastId) {
         val before = previousLastId
@@ -516,7 +521,7 @@ internal fun ColumnScope.ConversationContent(
     val progress = remember(selected.tasks) { taskProgress(selected.tasks) }
     if (progress != null && progress.done < progress.total) TaskProgressLine(progress) { tasksPanel = !tasksPanel }
     var everLive by remember(selected.key) { mutableStateOf(selected.agentId != null) }
-    if (selected.agentId != null && !everLive) everLive = true
+    SideEffect { if (selected.agentId != null && !everLive) everLive = true }
     val showComposer = composer.key == selected.key && !selected.sub && (
         selected.agentId != null || (everLive && (state.connection != "connected" || !state.snapshotReady))
     )
@@ -550,7 +555,7 @@ private fun TaskProgressLine(progress: TaskProgress, onClick: () -> Unit) {
     Text(
         label,
         Modifier.fillMaxWidth().testTag("tasks-progress")
-            .clickable(onClickLabel = stringResource(Res.string.session_info), role = Role.Button, onClick = onClick)
+            .clickable(onClickLabel = stringResource(Res.string.tasks_title), role = Role.Button, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 2.dp),
         color = MaterialTheme.colorScheme.primary,
         style = MaterialTheme.typography.bodySmall,

@@ -291,7 +291,7 @@ internal fun MessageComposer(
                     onClick = { if (error == "send-close") { agentId?.let { onStickToEnd(); controller.messages.documentAndClose(it) } } else sendDraft() },
                     enabled = enabled && !composer.loading && !composer.sending && (error == "send-close" || (composer.unavailable.isEmpty() && (composer.draft.text.isNotBlank() || composer.draft.attachments.isNotEmpty()))),
                 ) {
-                    Text(stringResource(Res.string.confirm))
+                    Text(stringResource(Res.string.files_retry))
                 }
             }
         }
@@ -426,7 +426,7 @@ internal fun MessageComposer(
                                     acceptPrediction(selected.predictions.first())
                                     true
                                 }
-                                event.key == Key.Enter -> {
+                                event.key == Key.Enter || event.key == Key.NumPadEnter -> {
                                     if (canSend) send()
                                     true
                                 }
@@ -484,12 +484,22 @@ internal fun MessageComposer(
                 }
             }
             if (tools || startLive != null) {
+                if (canStop) {
+                    FilledIconButton(
+                        onClick = ::stop,
+                        colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
+                        modifier = Modifier.testTag("message-stop").semantics { contentDescription = stopLabel },
+                    ) {
+                        Icon(Icons.Default.Stop, contentDescription = null)
+                    }
+                }
                 val colors = IconButtonDefaults.filledIconButtonColors()
                 ComposerGestureButton(
                     selected.key, sendLabel, if (canStop) stopLabel else stringResource(Res.string.live),
                     onTap = if (canSend) ::send else null,
                     onHold = if (canStop) ::stop else startLive,
                     modifier = Modifier.testTag("message-send"),
+                    preferTapDescription = canStop,
                 ) {
                     Box(Modifier.size(40.dp).background(
                         if (canSend) colors.containerColor else colors.disabledContainerColor, CircleShape,
@@ -530,12 +540,13 @@ internal fun ComposerGestureButton(
     onHold: (() -> Unit)?,
     modifier: Modifier = Modifier,
     context: String? = null,
+    preferTapDescription: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val enabled = onTap != null || onHold != null
     Box(modifier.size(48.dp).semantics(mergeDescendants = true) {}.clearAndSetSemantics {
         role = Role.Button
-        contentDescription = if (onTap == null && onHold != null) holdLabel else tapLabel
+        contentDescription = if (!preferTapDescription && onTap == null && onHold != null) holdLabel else tapLabel
         if (!enabled) disabled()
         if (onTap != null) onClick(label = tapLabel) { onTap(); true }
         if (onHold != null) onLongClick(label = holdLabel) { onHold(); true }

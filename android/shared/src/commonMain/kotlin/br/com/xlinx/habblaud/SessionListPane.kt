@@ -1,6 +1,5 @@
 package br.com.xlinx.habblaud
 
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -50,7 +49,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.SideEffect
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TopAppBar
@@ -146,13 +147,30 @@ internal fun SessionListTopBar(
                 Text(stringResource(Res.string.app_name), Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val statusLabel = stringResource(statusLabelResource(state.connection))
                 val canReconnect = state.connection == "offline" || state.connection == "reconnecting"
-                Box(
-                    Modifier
-                        .size(10.dp)
-                        .background(statusDotColor(state.connection), CircleShape)
-                        .let { if (canReconnect) it.clickable(onClick = onReloadSessions) else it }
-                        .semantics { contentDescription = statusLabel },
-                )
+                if (canReconnect) {
+                    Surface(
+                        onClick = onReloadSessions,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.semantics { contentDescription = statusLabel },
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(Modifier.size(8.dp).background(statusDotColor(state.connection), CircleShape))
+                            Text(statusLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                } else {
+                    Box(
+                        Modifier
+                            .size(10.dp)
+                            .background(statusDotColor(state.connection), CircleShape)
+                            .semantics { contentDescription = statusLabel },
+                    )
+                }
             }
         },
         actions = {
@@ -273,7 +291,9 @@ internal fun ColumnScope.SessionListContent(
     }
     if (!state.terminalAllowed) Text(stringResource(Res.string.terminal_blocked))
     // Como num chat: a conversa com a resposta mais nova no topo.
-    val items = markedSessions(state.sessions, state.marks, recent, query, favoritesOnly, visibleHits.keys)
+    val items = remember(state.sessions, state.marks, recent, query, favoritesOnly, visibleHits) {
+        markedSessions(state.sessions, state.marks, recent, query, favoritesOnly, visibleHits.keys)
+    }
     val resumeRuntimes = buildMap {
         if (recent) for ((origin, server) in apis) {
             if ((filter == null || filter == origin) && actionsAvailable(states.getValue(origin), origin in needsLogin, false) &&
@@ -294,18 +314,20 @@ internal fun ColumnScope.SessionListContent(
     // Outra conversa subiu para o topo com a lista no topo: sem isto, a lista segura a que estava em cima (pela
     // chave) e a nova fica escondida acima dela.
     val top = items.firstOrNull()?.key?.serialize()
-    var widened = false
-    if (recent) states.forEach { (origin, serverState) ->
-        if (filter != null && origin != filter) return@forEach
-        val step = serverState.recentWindow?.requestedStep ?: return@forEach
-        val previous = sessionsTopSteps.put(origin, step) ?: 1
-        if (step > previous) widened = true
-    }
-    if (top != sessionsTop[0]) {
-        if (!widened && !(recent && recentPage.loading) && sessionsTop[0] != null && sessionsList.firstVisibleItemIndex == 0) {
-            sessionsList.requestScrollToItem(0, sessionsList.firstVisibleItemScrollOffset)
+    SideEffect {
+        var widened = false
+        if (recent) states.forEach { (origin, serverState) ->
+            if (filter != null && origin != filter) return@forEach
+            val step = serverState.recentWindow?.requestedStep ?: return@forEach
+            val previous = sessionsTopSteps.put(origin, step) ?: 1
+            if (step > previous) widened = true
         }
-        sessionsTop[0] = top
+        if (top != sessionsTop[0]) {
+            if (!widened && !(recent && recentPage.loading) && sessionsTop[0] != null && sessionsList.firstVisibleItemIndex == 0) {
+                sessionsList.requestScrollToItem(0, sessionsList.firstVisibleItemScrollOffset)
+            }
+            sessionsTop[0] = top
+        }
     }
     if (searchOpen) {
         val focus = remember { FocusRequester() }
@@ -345,11 +367,11 @@ internal fun ColumnScope.SessionListContent(
                 }
             }
             items(items, key = { it.key.serialize() }) { session ->
-                Column(Modifier.fillMaxWidth().animateContentSize()) {
+                Column(Modifier.fillMaxWidth()) {
                     val marks = state.marks[session.key] ?: SessionMarks()
                     var marksMenu by remember(session.key) { mutableStateOf(false) }
                     val haptics = LocalHapticFeedback.current
-                    // O clique direito abre o mesmo menu do toque longo, sem selecionar a sessão.
+                    // O clique direito abre o mesmo menu do toque longo (desktop, iPadOS trackpad e tablets).
                     Box(Modifier.pointerInput(session.key) {
                         awaitPointerEventScope {
                             while (true) {

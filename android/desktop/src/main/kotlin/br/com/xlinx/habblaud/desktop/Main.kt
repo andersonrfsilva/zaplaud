@@ -194,7 +194,11 @@ private fun androidx.compose.ui.window.ApplicationScope.DesktopApp() {
                     setEnabledFromSettings = { on, result -> alerts.setEnabled(on); result(on) }, whileOpenOnly = true)
             },
         ) {
-            MaterialTheme(typography = remember { linuxTypography() }) { ZaplaudApp() }
+            val typography = remember {
+                if (System.getProperty("os.name").equals("Linux", ignoreCase = true)) linuxTypography()
+                else desktopTypography()
+            }
+            MaterialTheme(typography = typography) { ZaplaudApp() }
         }
     }
 }

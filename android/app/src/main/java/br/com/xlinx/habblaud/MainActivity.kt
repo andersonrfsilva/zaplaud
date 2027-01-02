@@ -85,14 +85,16 @@ class MainActivity : ComponentActivity() {
                 }
                 if (started != null) result?.invoke(started)
             }
-            val notifications = NotificationPlatform(
-                available = true,
-                setEnabled = { changeNotifications(it, null) },
-                openBackgroundSettings = { runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } },
-                setEnabledFromSettings = { enabled, result -> changeNotifications(enabled, result) },
-                restart = { NotificationService.start(applicationContext, restart = true) },
-                deliverable = { NotificationService.allowed(applicationContext) },
-            )
+            val notifications = remember(ask) {
+                NotificationPlatform(
+                    available = true,
+                    setEnabled = { changeNotifications(it, null) },
+                    openBackgroundSettings = { runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } },
+                    setEnabledFromSettings = { enabled, result -> changeNotifications(enabled, result) },
+                    restart = { NotificationService.start(applicationContext, restart = true) },
+                    deliverable = { NotificationService.allowed(applicationContext) },
+                )
+            }
             CompositionLocalProvider(
                 LocalNotificationPlatform provides notifications,
                 LocalArtifactPreview provides androidArtifactPreview,

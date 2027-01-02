@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import br.com.xlinx.habblaud.data.*
@@ -401,10 +402,19 @@ internal fun NotesScreen(api: HabblaudApi, revision: Long?, liveActive: Boolean,
         )
     }
     remove?.let { note ->
+        val preview = remember(note.text) {
+            val trimmed = note.text.trim()
+            if (trimmed.length > 160) trimmed.take(159).trimEnd() + "…" else trimmed
+        }
         AlertDialog(
             onDismissRequest = { if (!saving) remove = null },
             title = { Text(stringResource(Res.string.notes_delete_confirm)) },
-            text = error?.let { resource -> { NotesError(resource) } },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (preview.isNotEmpty()) Text(preview, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                    error?.let { NotesError(it) }
+                }
+            },
             confirmButton = {
                 TextButton(enabled = !saving, onClick = {
                     mutate {

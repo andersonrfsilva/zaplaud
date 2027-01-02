@@ -62,6 +62,8 @@
     <string name="server_url">Endereço do servidor</string>
     <string name="user">Usuário</string>
     <string name="password">Senha</string>
+    <string name="password_show">Mostrar senha</string>
+    <string name="password_hide">Ocultar senha</string>
     <string name="invalid_url">Endereço inválido. Use http:// ou https:// com o servidor e a porta, sem caminho, consulta ou fragmento.</string>
     <string name="redirect_error">O servidor tentou redirecionar a requisição. Redirecionamentos não são permitidos.</string>
     <string name="login_error">Login inválido ou sessão expirada.</string>
@@ -73,7 +75,6 @@
     <string name="storage_error">Não foi possível acessar o armazenamento seguro.</string>
     <string name="login">Entrar</string>
     <string name="logout">Sair</string>
-    <string name="connected">Conectado a %1$s</string>
     <string name="logout_unconfirmed">Sessão local apagada. Não foi possível confirmar a revogação no servidor.</string>
     <string name="add_server">Adicionar servidor</string>
     <string name="relogin">Entrar de novo</string>
@@ -119,11 +120,8 @@
     <string name="window_truncated">Existe conversa anterior que não foi carregada. Não há paginação.</string>
     <string name="window_reduced">Janela local reduzida; entradas antigas foram descartadas.</string>
     <string name="history_read_only">Sessão encerrada: somente leitura.</string>
-    <string name="read_only">Conversa somente leitura.</string>
     <string name="permission_pending">Aprovação pendente</string>
     <string name="back_sessions">Voltar às sessões</string>
-    <string name="new_entries">Novas entradas</string>
-    <string name="unknown_entry">Entrada não suportada</string>
     <string name="result_truncated">Resultado truncado pelo servidor.</string>
     <string name="thinking">Pensando…</string>
     <string name="tools">Ferramentas</string>
@@ -267,7 +265,6 @@
     <string name="info_loaded_value">%1$d prompts, %2$d respostas</string>
     <string name="info_partial">parcial</string>
     <string name="info_context">Contexto</string>
-    <string name="info_show_details">Mostrar detalhes técnicos</string>
     <string name="info_hide_details">Ocultar detalhes técnicos</string>
     <string name="info_server">Servidor</string>
     <string name="back">Voltar</string>
@@ -330,8 +327,6 @@
     <string name="settings_view_default">Visualização padrão</string>
     <string name="settings_deliver_default">Modo de envio padrão</string>
     <string name="settings_per_session">Cada sessão lembra a visualização e o modo escolhidos no menu dela; estes valem para as sessões que ainda não têm escolha.</string>
-    <string name="settings_notifications_on">Avisar com o app fechado</string>
-    <string name="settings_notifications_open">Avisar com a janela em segundo plano</string>
     <string name="settings_notifications_blocked">As notificações do Zaplaud estão bloqueadas nas configurações do Android.</string>
     <string name="settings_notifications_refused">O sistema recusou as notificações do Zaplaud. Libere em Ajustes › Notificações e reabra o app.</string>
     <string name="tray_open">Abrir o Zaplaud</string>
@@ -353,7 +348,6 @@
     <string name="access_login_required">Entre novamente para consultar o acesso.</string>
     <string name="access_allow_hint">Peça ao operador do servidor para conferir a lista HABBLAUD_REMOTE_ALLOW e se o recurso está ligado.</string>
     <string name="access_files_hint">Arquivos exigem a permissão terminal e um servidor fora do Docker.</string>
-    <string name="settings_quotas">Cotas dos modelos</string>
     <string name="settings_version">Versão %1$s</string>
     <string name="quota_loading">Carregando cotas…</string>
     <string name="quota_error">Não foi possível atualizar as cotas.</string>
@@ -404,9 +398,7 @@
     <string name="files_disabled">arquivos desligados</string>
     <string name="files_error">Não deu para abrir: %1$s</string>
     <string name="files_downloading">Baixando…</string>
-    <string name="files_completed">Download concluído.</string>
     <string name="files_cancelled">Download cancelado.</string>
-    <string name="files_fallback_name">arquivo</string>
     <string name="files_retry_named">Tentar de novo o download de %1$s</string>
     <string name="image_download_original_named">Baixar original de %1$s</string>
     <string name="files_retry">Tentar de novo</string>
@@ -428,7 +420,6 @@
     <string name="deliveries_refresh">Atualizar</string>
     <string name="deliveries_item_updated">Este arquivo foi atualizado ou removido. A lista foi recarregada.</string>
     <string name="image_download_original">Baixar original</string>
-    <string name="deliveries_download">Baixar</string>
     <plurals name="unread_replies">
         <item quantity="one">%1$d resposta não lida</item>
         <item quantity="other">%1$d respostas não lidas</item>
@@ -507,9 +498,6 @@
     <string name="slash_command">Comando OMP</string>
     <string name="slash_hint">Enviar executa o comando. Pode exigir interação no terminal.</string>
     <string name="slash_invalid">Use uma linha sem caracteres de controle, anexos ou skills.</string>
-    <string name="skills_search">Buscar skills</string>
-    <string name="skills_favorites">Favoritas</string>
-    <string name="skills_recent">Recentes</string>
     <string name="skills_empty">Nenhuma skill ou comando encontrado</string>
     <string name="skills_error">Não foi possível carregar skills e comandos</string>
     <string name="skills_retry">Tentar de novo</string>

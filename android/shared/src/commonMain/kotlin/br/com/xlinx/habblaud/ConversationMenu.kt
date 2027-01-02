@@ -96,16 +96,16 @@ internal fun ConversationMenuContent(
     asideDockedAvailable: Boolean,
     onAsideOpen: (String) -> Unit,
 ) {
-    val selected = remember(liveSession?.key) { liveSession }
+    val selected = liveSession
     DisposableEffect(selected?.key) { onDispose { onCatalogMenuChange(false) } }
     var page by remember(selected?.key) { mutableStateOf("") }
     LaunchedEffect(page) { scroll.scrollTo(0) }
     var modelQuery by remember(selected?.key) { mutableStateOf("") }
     val agentId = selected?.agentId
     val omp = selected?.key?.provider == "omp" && agentId != null && !selected.sub
-    val sessionControls = supportsSessionControl(selected?.key?.provider) && agentId != null && selected?.sub == false
-    val controls = if (agentId != null && selected?.sub == false) controlKinds(selected.key.provider) else emptySet()
-    val canControl = callKey != selected?.key && liveSession?.agentId == agentId && sessionControlsAvailable(liveSession, state)
+    val sessionControls = supportsSessionControl(selected?.key?.provider) && agentId != null && !selected.sub
+    val controls = if (agentId != null && !selected.sub) controlKinds(selected.key.provider) else emptySet()
+    val canControl = callKey != selected?.key && agentId != null && sessionControlsAvailable(selected, state)
     val canChangeModel = canControl && !composer.controlPending
     @Composable fun Back() = DropdownMenuItem(
         text = { Text(stringResource(Res.string.back), style = MaterialTheme.typography.labelLarge) },
@@ -154,7 +154,10 @@ internal fun ConversationMenuContent(
         }
         "model" -> {
             Back()
-            if (catalogError) DropdownMenuItem(text = { Text(stringResource(Res.string.network_error)) }, onClick = onCatalogRetry)
+            if (catalogError) DropdownMenuItem(
+                text = { Column { Text(stringResource(Res.string.network_error)); Text(stringResource(Res.string.files_retry), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) } },
+                onClick = onCatalogRetry,
+            )
             OutlinedTextField(
                 modelQuery, { modelQuery = it },
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
@@ -165,7 +168,8 @@ internal fun ConversationMenuContent(
             var expandedProvider by remember { mutableStateOf<String?>(null) }
             val groups = remember(availableModels, currentModel, modelQuery, commandCode) { sessionModelGroups(availableModels, currentModel, modelQuery, commandCode) }
             fun chooseModel(model: String) {
-                controller.messages.setModel(agentId!!, model)
+                val id = agentId ?: return
+                controller.messages.setModel(id, model)
                 modelQuery = ""
                 close()
             }
@@ -218,8 +222,9 @@ internal fun ConversationMenuContent(
         "thinking" -> {
             Back()
             thinkingLevels(selected?.key?.provider).forEach { level ->
-                Choice(thinkingLabel(level), level == selected!!.thinking, enabled = canChangeModel) {
-                    controller.messages.setThinking(agentId!!, level)
+                Choice(thinkingLabel(level), level == selected?.thinking, enabled = canChangeModel) {
+                    val id = agentId ?: return@Choice
+                    controller.messages.setThinking(id, level)
                     close()
                 }
             }
@@ -230,11 +235,11 @@ internal fun ConversationMenuContent(
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 onClick = { close(); onFindOpen() },
             )
-            // «Arquivos» da conversa (principal ou subagente): só as entregas dessa sessão, direto.
+            // Entregas da conversa (principal ou subagente): rótulo distinto de «Arquivos» do servidor.
             DropdownMenuItem(
                 modifier = Modifier.testTag("files-menu"),
                 enabled = selected != null,
-                text = { Text(stringResource(Res.string.files_title)) },
+                text = { Text(stringResource(Res.string.deliveries_title)) },
                 onClick = { onDeliveriesOpen(); close() },
             )
             Group(Res.string.view_menu, viewLabels.firstOrNull { it.first == view }?.let { stringResource(it.second) }, "view", loaded)
@@ -243,37 +248,38 @@ internal fun ConversationMenuContent(
                 if (offersNewSession(selected)) DropdownMenuItem(
                     modifier = Modifier.testTag("session-new"),
                     text = { Text(stringResource(Res.string.session_new)) },
-                    enabled = canControl && canStartNewSession(liveSession, state, composer),
+                    enabled = canControl && canStartNewSession(selected, state, composer),
                     onClick = { onConfirmNew(); close() },
                 )
             }
             if ("model" in controls) {
-                val hasModels = liveSession?.modelCatalog != null || availableModels.isNotEmpty()
-                Group(Res.string.model_menu, (currentModel ?: selected!!.model)?.let { if (commandCode) modelOptionLabel(it) else modelLabel(it) }, "model", canChangeModel && hasModels)
+                val hasModels = selected?.modelCatalog != null || availableModels.isNotEmpty()
+                Group(Res.string.model_menu, (currentModel ?: selected?.model)?.let { if (commandCode) modelOptionLabel(it) else modelLabel(it) }, "model", canChangeModel && hasModels)
                 Group(Res.string.thinking_menu, selected?.thinking?.let { thinkingLabel(it) } ?: if (commandCode) stringResource(Res.string.thinking_model_default) else null, "thinking", canChangeModel)
             }
             if ("compact" in controls) DropdownMenuItem(
                 modifier = Modifier.testTag("session-compact"),
                 text = { Text(stringResource(Res.string.compact)) },
-                enabled = canChangeModel && liveSession?.status == "idle",
-                onClick = { controller.messages.compact(agentId!!); close() },
+                enabled = canChangeModel && selected?.status == "idle",
+                onClick = { agentId?.let(controller.messages::compact); close() },
             )
             if (agentId != null && selected?.sub == false && supportsDocumentClose(selected.key.provider)) DropdownMenuItem(
                 modifier = Modifier.testTag("session-document-close"),
                 text = { Text(stringResource(Res.string.session_document_close)) },
-                enabled = canControl && composer.key == selected?.key && !composer.loading && !composer.sending,
-                onClick = { controller.messages.documentAndClose(agentId!!); close() },
+                enabled = canControl && composer.key == selected.key && !composer.loading && !composer.sending,
+                onClick = { controller.messages.documentAndClose(agentId); close() },
             )
             if (omp) {
-                DropdownMenuItem(text = { Text(stringResource(Res.string.shake)) }, enabled = canChangeModel, onClick = { controller.messages.shake(agentId!!); close() })
+                DropdownMenuItem(text = { Text(stringResource(Res.string.shake)) }, enabled = canChangeModel, onClick = { agentId?.let(controller.messages::shake); close() })
             }
-            if (asideAvailable(liveSession)) DropdownMenuItem(
+            if (asideAvailable(selected)) DropdownMenuItem(
                 modifier = Modifier.testTag("aside-menu"),
                 text = { Text(stringResource(Res.string.aside_menu)) },
                 enabled = canControl,
                 onClick = {
-                    if (!asideDockedAvailable) controller.asides.open(agentId!!)
-                    onAsideOpen(agentId!!)
+                    val id = agentId ?: return@DropdownMenuItem
+                    if (!asideDockedAvailable) controller.asides.open(id)
+                    onAsideOpen(id)
                     close()
                 },
             )

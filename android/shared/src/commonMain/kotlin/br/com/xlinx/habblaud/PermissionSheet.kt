@@ -14,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -106,9 +107,11 @@ internal fun PermissionSheet(
         val loaded = detail
         if (loaded != null) {
             if (!expired) {
-                val deadline = loaded["expiresAt"]?.jsonPrimitive?.longOrNull ?: 0L
-                delay((deadline - uiNowMillis()).coerceAtLeast(0L))
-                expired = true
+                val deadline = loaded["expiresAt"]?.jsonPrimitive?.longOrNull
+                if (deadline != null) {
+                    delay((deadline - uiNowMillis()).coerceAtLeast(0L))
+                    expired = true
+                }
             }
             return@LaunchedEffect
         }
@@ -117,9 +120,11 @@ internal fun PermissionSheet(
         try {
             val fetched = wireJson.parseToJsonElement(api.request(path)).jsonObject
             detail = fetched
-            val deadline = fetched["expiresAt"]?.jsonPrimitive?.longOrNull ?: 0L
-            delay((deadline - uiNowMillis()).coerceAtLeast(0L))
-            expired = true
+            val deadline = fetched["expiresAt"]?.jsonPrimitive?.longOrNull
+            if (deadline != null) {
+                delay((deadline - uiNowMillis()).coerceAtLeast(0L))
+                expired = true
+            }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             if (e is ApiException && e.status == 401) onUnauthorized()
@@ -137,8 +142,8 @@ internal fun PermissionSheet(
             try {
                 val refreshed = wireJson.parseToJsonElement(api.request(path)).jsonObject
                 detail = refreshed
-                val deadline = refreshed["expiresAt"]?.jsonPrimitive?.longOrNull ?: 0L
-                if (permissionExpired(deadline, uiNowMillis())) {
+                val deadline = refreshed["expiresAt"]?.jsonPrimitive?.longOrNull
+                if (deadline != null && permissionExpired(deadline, uiNowMillis())) {
                     expired = true
                 } else {
                     expired = false
@@ -158,7 +163,8 @@ internal fun PermissionSheet(
     val canRetryIdempotently = idempotencySupported && clientRequestId != null
     fun decide(behavior: String) {
         val retryAllowed = canRetryIdempotently && pendingBehavior == behavior
-        if (!allowed || !connected || busy || checking || expired || (ambiguous && !retryAllowed) || item == null || permissionExpired(item["expiresAt"]?.jsonPrimitive?.longOrNull ?: 0L, uiNowMillis())) return
+        val itemDeadline = item?.get("expiresAt")?.jsonPrimitive?.longOrNull
+        if (!allowed || !connected || busy || checking || expired || (ambiguous && !retryAllowed) || item == null || (itemDeadline != null && permissionExpired(itemDeadline, uiNowMillis()))) return
         val baseBody = try { permissionDecision(provider, behavior, questions, selections, others, if (behavior == "allow") suggestion else null, behavior == "deny" && interrupt, message) } catch (_: IllegalArgumentException) { error = "answers"; return }
         val body = if (idempotencySupported) {
             val reqId = clientRequestId ?: newClientRequestId().also { clientRequestId = it }
@@ -228,12 +234,22 @@ internal fun PermissionSheet(
                     Text(q.string("question").orEmpty())
                     q.objects("options").forEach { option ->
                         val optionIndex = option["index"]?.jsonPrimitive?.intOrNull ?: return@forEach
-                        Row(Modifier.fillMaxWidth().toggleable(value = optionIndex in selections[index].orEmpty(), role = Role.Checkbox, onValueChange = { checked ->
-                            selections[index] = if (multi) { if (checked) selections[index].orEmpty() + optionIndex else selections[index].orEmpty() - optionIndex } else if (checked) setOf(optionIndex) else emptySet()
-                            if (!multi && checked) others[index] = ""
-                        })) {
-                            Checkbox(checked = optionIndex in selections[index].orEmpty(), onCheckedChange = null)
-                            Column { Text(option.string("label").orEmpty()); option.string("description")?.let { Text(it) } }
+                        val selectedOption = optionIndex in selections[index].orEmpty()
+                        Row(
+                            Modifier.fillMaxWidth().toggleable(
+                                value = selectedOption,
+                                role = if (multi) Role.Checkbox else Role.RadioButton,
+                                onValueChange = { checked ->
+                                    selections[index] = if (multi) { if (checked) selections[index].orEmpty() + optionIndex else selections[index].orEmpty() - optionIndex } else if (checked) setOf(optionIndex) else emptySet()
+                                    if (!multi && checked) others[index] = ""
+                                },
+                            ).padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (multi) Checkbox(checked = selectedOption, onCheckedChange = null)
+                            else RadioButton(selected = selectedOption, onClick = null)
+                            Column { Text(option.string("label").orEmpty()); option.string("description")?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
                         }
                     }
                     if (q["noOther"] != JsonPrimitive(true)) OutlinedTextField(others[index].orEmpty(), { others[index] = it; if (!multi && it.isNotEmpty()) selections[index] = emptySet() }, label = { Text(stringResource(Res.string.permission_other)) })
@@ -249,9 +265,23 @@ internal fun PermissionSheet(
                             "userSettings" -> Res.string.permission_destination_user
                             else -> Res.string.permission_destination_unknown
                         })
-                        Row { Checkbox(suggestion == index, { suggestion = if (it) index else null }); Text(stringResource(Res.string.permission_suggestion, rules, destination)) }
+                        Row(
+                            Modifier.fillMaxWidth().toggleable(value = suggestion == index, role = Role.Checkbox, onValueChange = { suggestion = if (it) index else null }).padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Checkbox(suggestion == index, onCheckedChange = null)
+                            Text(stringResource(Res.string.permission_suggestion, rules, destination))
+                        }
                     }
-                    if (showDeny) Row { Checkbox(interrupt, { interrupt = it }); Text(stringResource(Res.string.permission_interrupt)) }
+                    if (showDeny) Row(
+                        Modifier.fillMaxWidth().toggleable(value = interrupt, role = Role.Checkbox, onValueChange = { interrupt = it }).padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Checkbox(interrupt, onCheckedChange = null)
+                        Text(stringResource(Res.string.permission_interrupt))
+                    }
                 }
                 if (questions.isEmpty() && showDeny) OutlinedTextField(message, { message = it }, label = { Text(stringResource(Res.string.permission_reason)) })
             }
@@ -270,7 +300,7 @@ internal fun PermissionSheet(
             fun actionEnabled(behavior: String) =
                 allowed && connected && item != null && !expired && !busy && !checking &&
                     (!ambiguous || (canRetryIdempotently && pendingBehavior == behavior))
-        Row {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (questions.isNotEmpty()) TextButton(onClick = { decide("answer") }, enabled = actionEnabled("answer")) { Text(stringResource(Res.string.permission_answer)) }
             else {
                 Button(onClick = { decide("allow") }, enabled = actionEnabled("allow")) { Text(stringResource(Res.string.permission_allow)) }

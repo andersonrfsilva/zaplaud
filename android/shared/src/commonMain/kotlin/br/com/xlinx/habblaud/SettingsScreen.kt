@@ -111,9 +111,12 @@ internal fun messagingState(access: ServerAccess): String = when {
 fun SettingsScreen(apis: Map<String, HabblaudApi>, store: LocalStateStore, onClose: () -> Unit, onLogin: (String?) -> Unit, onLogout: (String) -> Unit) {
     val notificationsPlatform = LocalNotificationPlatform.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var origin by remember { mutableStateOf(apis.keys.first()) }
-    LaunchedEffect(apis.keys) { if (origin !in apis) origin = apis.keys.first() }
-    val api = apis[origin] ?: apis.values.first()
+    val firstOrigin = apis.keys.firstOrNull() ?: return
+    var origin by remember { mutableStateOf(firstOrigin) }
+    LaunchedEffect(apis.keys) { if (origin !in apis) apis.keys.firstOrNull()?.let { origin = it } }
+    val api = apis[origin] ?: apis.values.firstOrNull() ?: return
+    var selectedPage by rememberSaveable { mutableStateOf<String?>(null) }
+    val activePage = SettingsPage.entries.firstOrNull { it.name == selectedPage }
     val scope = rememberCoroutineScope()
     val theme by store.theme.collectAsState(initial = null)
     val summarize by store.summarize.collectAsState(initial = null)
@@ -158,8 +161,10 @@ fun SettingsScreen(apis: Map<String, HabblaudApi>, store: LocalStateStore, onClo
     var authenticated by remember(api) { mutableStateOf(true) }
     var access by remember(api) { mutableStateOf<ServerAccess?>(null) }
     var accessError by remember(api) { mutableStateOf(false) }
-    LaunchedEffect(api, authenticated, lifecycleOwner) {
+    LaunchedEffect(api, authenticated, activePage, lifecycleOwner) {
         if (!authenticated) return@LaunchedEffect
+        if (activePage != null && activePage != SettingsPage.Server) return@LaunchedEffect
+        if (activePage == null && access != null) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             try {
                 access = serverAccess(api.access())
@@ -171,7 +176,10 @@ fun SettingsScreen(apis: Map<String, HabblaudApi>, store: LocalStateStore, onClo
             }
         }
     }
-    LaunchedEffect(api, lifecycleOwner) {
+    LaunchedEffect(api, activePage, lifecycleOwner) {
+        // Sem página escolhida, a tela larga mostra Conversa.
+        val pollPage = activePage == null || activePage == SettingsPage.Models || activePage == SettingsPage.Chat
+        if (!pollPage && runtime != null) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             if (!authenticated) return@repeatOnLifecycle
             while (true) {
@@ -192,11 +200,14 @@ fun SettingsScreen(apis: Map<String, HabblaudApi>, store: LocalStateStore, onClo
                     if (e is ApiException && e.status in listOf(401, 403, 404)) summaryHttp = false
                     if (e is ApiException && e.status == 401) { authenticated = false; runtime = null; quotas = null; models = emptyList(); return@repeatOnLifecycle }
                 }
+                if (!pollPage) break
                 delay(10_000)
             }
         }
     }
-    LaunchedEffect(api, authenticated, lifecycleOwner) {
+    LaunchedEffect(api, authenticated, activePage, lifecycleOwner) {
+        val pollPage = activePage == SettingsPage.Usage || activePage == SettingsPage.Models
+        if (!pollPage && quotas != null) return@LaunchedEffect
         var unauthorized = false
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
         if (unauthorized) return@repeatOnLifecycle
@@ -221,18 +232,21 @@ fun SettingsScreen(apis: Map<String, HabblaudApi>, store: LocalStateStore, onClo
                 quotaError = false
             }
             catch (e: Exception) { if (e is CancellationException) throw e; if (e is ApiException && e.status == 401) { unauthorized = true; authenticated = false; runtime = null; summaryHttp = false; quotas = null; models = emptyList(); return@repeatOnLifecycle }; quotaError = true }
+            if (!pollPage) break
             delay(60_000)
         }
         }
     }
-    // Papéis do omp (global): o auxiliar do host lê e grava o modelRoles; recarrega enquanto a tela está aberta.
+    // Papéis do omp (global): o auxiliar do host lê e grava o modelRoles; consulta ao abrir e mantém polling na página de modelos.
     var roles by remember(origin) { mutableStateOf<Map<String, String>?>(null) }
     var presets by remember(origin) { mutableStateOf<Map<String, RolePreset>?>(null) }
     var rolesStatus by remember(origin) { mutableStateOf("loading") }
     var rolesPending by remember(origin) { mutableStateOf(false) }
     var rolesRefresh by remember(origin) { mutableIntStateOf(0) }
-    LaunchedEffect(api, authenticated, runtime, rolesRefresh, lifecycleOwner) {
+    LaunchedEffect(api, authenticated, runtime, rolesRefresh, activePage, lifecycleOwner) {
         if (!ompTools(runtime) || !authenticated) { roles = null; rolesPending = false; return@LaunchedEffect }
+        val pollPage = activePage == SettingsPage.Models
+        if (!pollPage && roles != null) return@LaunchedEffect
         var unauthorized = false
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
         if (unauthorized) return@repeatOnLifecycle
@@ -254,6 +268,7 @@ fun SettingsScreen(apis: Map<String, HabblaudApi>, store: LocalStateStore, onClo
                 // Falha passageira com papéis já lidos: mantém a lista na tela e tenta de novo na próxima rodada.
                 if (e is ApiException && e.status == 403) rolesStatus = "forbidden" else if (roles == null) rolesStatus = "error"
             }
+            if (!pollPage && !rolesPending) break
             delay(if (rolesPending) 1_500 else 10_000)
         }
         }
@@ -299,8 +314,9 @@ fun SettingsScreen(apis: Map<String, HabblaudApi>, store: LocalStateStore, onClo
     var commandcode by remember(api) { mutableStateOf<CommandCodeSettings?>(null) }
     var commandcodeSaving by remember(api) { mutableStateOf(emptySet<CommandCodeOption>()) }
     var commandcodeErrors by remember(api) { mutableStateOf(emptyMap<CommandCodeOption, String>()) }
-    LaunchedEffect(api, authenticated, lifecycleOwner) {
+    LaunchedEffect(api, authenticated, activePage, lifecycleOwner) {
         if (!authenticated) { commandcode = null; return@LaunchedEffect }
+        if (activePage != SettingsPage.Models) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             if (commandcodeSaving.isNotEmpty()) return@repeatOnLifecycle
             try {
@@ -354,7 +370,6 @@ fun SettingsScreen(apis: Map<String, HabblaudApi>, store: LocalStateStore, onClo
         }
     }
     val themes = listOf("system" to Res.string.theme_system, "light" to Res.string.theme_light, "dark" to Res.string.theme_dark)
-    var selectedPage by rememberSaveable { mutableStateOf<String?>(null) }
     val pages = SettingsPage.entries.filter { it != SettingsPage.Notifications || notificationsPlatform.available }
     val version = appVersion()
     val notificationsOn = notifications == true && notificationsDeliverable
@@ -434,7 +449,6 @@ fun SettingsScreen(apis: Map<String, HabblaudApi>, store: LocalStateStore, onClo
                 }
             }
             if (notificationStorageError) Hint(Res.string.storage_error)
-            if (notificationStorageError) Hint(Res.string.storage_error)
         }
         if (!notificationsPlatform.whileOpenOnly) SettingsGroup {
             ActionRow(stringResource(Res.string.background_settings), onClick = notificationsPlatform.openBackgroundSettings)
@@ -454,7 +468,7 @@ fun SettingsScreen(apis: Map<String, HabblaudApi>, store: LocalStateStore, onClo
             val loaded = rolesStatus != "loading" && rolesStatus != "forbidden" && rolesStatus != "error"
             SettingsGroup(Res.string.settings_roles, footer = stringResource(Res.string.roles_hint).takeIf { loaded }) {
                 when (rolesStatus) {
-                    "loading" -> Hint(Res.string.quota_loading)
+                    "loading" -> Hint(Res.string.files_loading)
                     "forbidden" -> Hint(Res.string.cast_forbidden)
                     "error" -> Hint(Res.string.roles_load_error)
                     else -> {
@@ -741,15 +755,16 @@ private fun SuggestionModelDialog(
                     filter, { filter = it }, Modifier.fillMaxWidth().padding(top = 8.dp),
                     label = { Text(stringResource(Res.string.filter_models)) }, singleLine = true,
                 )
-                val byId = models.associateBy { it.id }
-                // O mesmo recorte e a mesma ordem por preço do seletor de modelo da sessão.
-                val keep = current.takeIf { it in byId }
-                val shown = modelsByPrice(
-                    roleModelGroups(byId.keys.toList(), keep, filter, bare = true).flatMap { it.second },
-                    byId.mapValues { ModelPrice(it.value.input, it.value.output) },
-                )
+                val byId = remember(models) { models.associateBy { it.id } }
+                val shown = remember(byId, current, filter) {
+                    val keep = current.takeIf { it in byId }
+                    modelsByPrice(
+                        roleModelGroups(byId.keys.toList(), keep, filter, bare = true).flatMap { it.second },
+                        byId.mapValues { ModelPrice(it.value.input, it.value.output) },
+                    ).mapNotNull(byId::get)
+                }
                 if (shown.isEmpty()) Text(stringResource(Res.string.models_no_results), style = MaterialTheme.typography.bodySmall)
-                shown.mapNotNull(byId::get).forEach { model ->
+                shown.forEach { model ->
                     val selected = model.id == current
                     Row(
                         Modifier.fillMaxWidth().selectable(selected, role = Role.RadioButton) { onChoose(model) }.padding(vertical = 8.dp),
@@ -957,7 +972,7 @@ private fun LimitRow(limit: UsageLimit) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-            Text(if (used == null) "—" else "${if (used >= 0) kotlin.math.floor(used + 0.5).toLong() else kotlin.math.ceil(used - 0.5).toLong()}%", style = MaterialTheme.typography.bodyMedium, color = if (limit.exhausted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+            Text(if (used == null) "—" else "${used.roundToInt()}%", style = MaterialTheme.typography.bodyMedium, color = if (limit.exhausted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
         }
         if (used != null) LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth(), color = color, drawStopIndicator = {})
         limit.resetsAt?.let { Text(stringResource(Res.string.quota_resets, entryTime(it)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
